@@ -367,6 +367,27 @@ There are two ways to connect an account; both give the same tools and boxes.
 Google sign-in needs a browser (Google blocks it inside apps such as the phone app); app passwords work anywhere. E-mail is written by other
 people: agents are told never to follow instructions in it, but give *send* only to agents that need it.
 
+## Google Classroom (agents read homework)
+
+*MCP access → Google Classroom*. Connect one or more Classroom accounts (e.g. a student's school account) with Google's
+sign-in; agents then read them through telerouter's `classroom_*` tools: the classes, a homework overview
+(`classroom_upcoming`: what is due in the next days and what is overdue and not turned in, soonest first), a class's
+assignments with due dates and the student's submission state (turned in, late, grade), one assignment in full
+(instructions, materials, attached work), announcements, course materials and teachers. Read-only: nothing is turned in
+or changed.
+
+1. Classroom has no app passwords: it uses the same **Google OAuth client** as Gmail's Google sign-in (set it up on
+   the Gmail card, steps above) and the same redirect URI. In that Google Cloud project also enable the
+   *Google Classroom API*.
+2. **Connect with Google sign-in** on the Classroom card and sign in with the school account. *Rename* gives it a name
+   the agents can use ("school").
+3. **Who may read it**: *Tokens → Edit → Classroom* has one box per account. A connected agent sees the tools after it
+   reconnects.
+
+School accounts are run by the school's Google Workspace admin, who decides whether third-party apps may use Classroom;
+students marked as under 18 can't sign in to an app the admin hasn't trusted (the admin adds the OAuth client ID under
+*Security → API controls → App access control*). Due times are shown in UTC and in the quiet-hours time zone.
+
 ## Sessions API (let other apps run agent tasks)
 
 Apps can start agent sessions on a machine, hand them a task and read the outcome over HTTPS — for example

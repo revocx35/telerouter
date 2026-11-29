@@ -467,6 +467,7 @@ class McpToken(BaseModel):
     clients: list[str] = Field(default_factory=lambda: ["*"])     # speaker ids or "*"
     agent_id: str = ""               # set for the token telerouter made for one of its agents
     gmail: dict[str, list[GmailPerm]] = Field(default_factory=dict)   # Gmail account id -> what it may do there
+    classroom: list[str] = Field(default_factory=list)   # Google Classroom account ids it may read (classroom.py)
 
     @field_validator("name")
     @classmethod
@@ -479,6 +480,13 @@ class McpToken(BaseModel):
         if len(v) > 20 or any(not re.match(r"^[A-Za-z0-9_-]{1,32}$", k) for k in v):
             raise ValueError("invalid Gmail account ids")
         return {k: [p for p in GMAIL_PERMS if p in perms] for k, perms in v.items() if perms}
+
+    @field_validator("classroom")
+    @classmethod
+    def _classroom(cls, v: list[str]) -> list[str]:
+        if len(v) > 20 or any(not re.match(r"^[A-Za-z0-9_-]{1,32}$", k) for k in v):
+            raise ValueError("invalid Classroom account ids")
+        return list(dict.fromkeys(v))
 
     def gmail_allows(self, account_id: str, perm: str) -> bool:
         return perm in self.gmail.get(account_id, [])
@@ -865,6 +873,27 @@ class GmailAccount(BaseModel):
         return v
 
 
+class ClassroomAccount(BaseModel):
+    """A Google Classroom account (usually a student's school account), connected with Google's OAuth consent using
+    the same Google OAuth client as Gmail's sign-in; read-only. The refresh token is write-only (SECRET_FIELDS)."""
+    id: str = Field(default_factory=new_id)
+    email: str
+    name: str = ""                    # optional label ("school"), told to agents
+    scopes: list[str] = Field(default_factory=list)      # what Google granted
+    refresh_token: str = ""
+    added: float = Field(default_factory=time.time)
+    last_used: float = 0.0
+    error: str = ""                   # set when Google refuses the stored sign-in ("reconnect")
+
+    _n = field_validator("name")(GmailAccount._n.__func__)
+    _email = field_validator("email")(GmailAccount._email.__func__)
+
+
+class ClassroomSettings(BaseModel):
+    """Connected Classroom accounts. The OAuth client (ID, secret, redirect URI) is GmailSettings'."""
+    accounts: list[ClassroomAccount] = Field(default_factory=list, max_length=20)
+
+
 class GmailSettings(BaseModel):
     """The owner's own Google OAuth client (Google Cloud console, type "Web application") and the accounts."""
     client_id: str = Field(default="", max_length=200)
@@ -1151,6 +1180,7 @@ class Config(BaseModel):
     telegram_bots: list[TelegramBot] = Field(default_factory=list, max_length=5)
     external_mcp: list[ExternalMcpServer] = Field(default_factory=list, max_length=20)   # MCP gateway
     gmail: GmailSettings = Field(default_factory=GmailSettings)
+    classroom: ClassroomSettings = Field(default_factory=ClassroomSettings)   # Google Classroom (0.27)
     screens: list[Screen] = Field(default_factory=list, max_length=50)   # smart displays (0.23)
     # Contact user of telerouter's direct SIP address (wa2sip rings sip:<this>@telerouter:5080)
     inbound_secret: str = Field(default_factory=lambda: "in-" + secrets.token_urlsafe(18).replace("-", "x").replace("_", "y"))

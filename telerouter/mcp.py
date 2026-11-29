@@ -21,6 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import __version__
+from .classroom import CLASSROOM_INSTRUCTIONS
 from .gmail import EMAIL_INSTRUCTIONS
 from .memory import MemError, Who
 from .models import Contact, McpToken
@@ -577,6 +578,8 @@ class McpServer:
 
         from .gmail import define_tools as gmail_tools      # gmail_* (per account and permission, gmail.py)
         gmail_tools(tool, self)
+        from .classroom import define_tools as classroom_tools   # classroom_* (per account, classroom.py)
+        classroom_tools(tool, self)
 
     def _connect_tmux(self, tok: McpToken, c: Contact, src, speaker: str) -> dict:
         e = self.engine
@@ -648,6 +651,8 @@ class McpServer:
             text += " " + MEMORY_INSTRUCTIONS
         if any(t.scope.startswith("gmail:") for t in visible):
             text += " " + EMAIL_INSTRUCTIONS
+        if any(t.scope == "classroom" for t in visible):
+            text += " " + CLASSROOM_INSTRUCTIONS
         gw = getattr(self.engine, "gateway", None)
         if gw is not None and (extra := gw.instructions(tok)):
             text += " " + extra
@@ -698,6 +703,9 @@ class McpServer:
         if t.scope.startswith("gmail:"):           # granted per connected account (McpToken.gmail), not by scopes
             gm = getattr(self.engine, "gmail", None)
             return gm is not None and bool(gm.accounts_for(tok, t.scope[6:]))
+        if t.scope == "classroom":                 # granted per connected account (McpToken.classroom)
+            cr = getattr(self.engine, "classroom", None)
+            return cr is not None and bool(cr.accounts_for(tok))
         return t.scope in tok.scopes or (t.scope in ("agent", "messaging", "memory") and bool(tok.agent_id))
 
     def _visible(self, tok: McpToken) -> list[Tool]:
@@ -760,7 +768,7 @@ class McpServer:
             for k in t.schema.get("required", []):
                 if k not in args:
                     return _err(mid, -32602, f"missing argument: {k}")
-            if name.startswith("gmail_"):           # mail addresses, texts and ids stay out of the log
+            if name.startswith(("gmail_", "classroom_")):   # addresses, texts and ids stay out of the log
                 log.info("MCP %s by '%s' (args: %s)", name, tok.name, ", ".join(sorted(args))[:200])
             else:
                 log.info("MCP %s by '%s': %s", name, tok.name, _brief(args))

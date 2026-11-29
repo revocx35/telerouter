@@ -1649,6 +1649,8 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     def known_gmail(t: McpToken) -> None:
         ids = {a.id for a in cfg.gmail.accounts}
         t.gmail = {k: v for k, v in t.gmail.items() if k in ids}
+        cids = {a.id for a in cfg.classroom.accounts}
+        t.classroom = [k for k in t.classroom if k in cids]
 
     @app.post("/api/mcp-tokens")
     async def create_token(payload: dict):
@@ -1774,13 +1776,15 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         return acc
 
     async def gmail_finish(request: Request, state: str, code: str, error: str):
+        """Finishes a Google consent: Gmail's, or Classroom's (same OAuth client and callback; the state says which)."""
         ip = client_ip(request)
         try:
             throttle.check(f"gmail:{ip}")
         except security.Locked as e:
             raise gmailmod.GmailError("too many attempts, try again later") from e
+        flow = engine.classroom if engine.classroom.owns(state[:200]) else engine.gmail
         try:
-            acc = await engine.gmail.finish(state[:200], code[:2000], error[:100])
+            acc = await flow.finish(state[:200], code[:2000], error[:100])
         except gmailmod.GmailError as e:
             with contextlib.suppress(security.Locked):
                 throttle.begin(f"gmail:{ip}")
@@ -1789,9 +1793,9 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         throttle.success(f"gmail:{ip}")
         return acc
 
-    def gmail_page(ok: bool, text: str) -> HTMLResponse:
+    def gmail_page(ok: bool, text: str, what: str = "Gmail") -> HTMLResponse:
         import html as htmlmod
-        title = "Gmail connected" if ok else "Gmail not connected"
+        title = f"{what} connected" if ok else f"{what} not connected"
         page = ("<!doctype html><html lang=en><head><meta charset=utf-8>"
                 "<meta name=viewport content='width=device-width, initial-scale=1'>"
                 f"<title>telerouter: {title}</title><link rel=stylesheet href='/static/app.css'></head><body>"
@@ -1812,6 +1816,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         cfg.gmail = new
         store.save()
         engine.gmail.forget()
+        engine.classroom.forget()
         log.info("Gmail OAuth client %s", "set" if new.client_id else "cleared")
         return gmail_out(request)
 
@@ -1826,10 +1831,14 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
 
     @app.get(GMAIL_CB)
     async def gmail_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        what = "Classroom" if engine.classroom.owns(state[:200]) else "Gmail"
         try:
             acc = await gmail_finish(request, state, code, error)
         except gmailmod.GmailError as e:
-            return gmail_page(False, str(e))
+            return gmail_page(False, str(e), what)
+        if what == "Classroom":
+            return gmail_page(True, f"{acc.email} is connected to Classroom. Choose which agents may read it under MCP "
+                                    "access → Tokens (Edit → Classroom). You can close this tab.", what)
         return gmail_page(True, f"{acc.email} is connected. Choose which agents may use it under MCP access → Tokens "
                                 "(Edit → Gmail). You can close this tab.")
 
@@ -1840,11 +1849,12 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         if len(url) > 4000:
             raise HTTPException(413, "too long")
         state, code, error = gmailmod.Gmail.parse_pasted(url)
+        flow = engine.classroom if engine.classroom.owns(state[:200]) else engine.gmail
         try:
             acc = await gmail_finish(request, state, code, error)
         except gmailmod.GmailError as e:
             raise HTTPException(422, str(e)) from e
-        return engine.gmail.info(acc)
+        return flow.info(acc)
 
     @app.put("/api/gmail/accounts/{aid}")
     async def gmail_rename(aid: str, payload: dict):
@@ -1892,6 +1902,60 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             raise HTTPException(422, str(e)) from e
         throttle.success(f"gmail:{ip}")
         return engine.gmail.info(acc)
+
+    # -- Google Classroom (classroom.py, 0.27): read-only, Gmail's OAuth client and callback ----------------------
+    def classroom_out(request: Request) -> dict:
+        g = cfg.gmail
+        redirect = gmail_redirect(request)
+        return {"client_ready": bool(g.client_id and g.client_secret), "effective_redirect_uri": redirect,
+                "paste": gmailmod.is_loopback(redirect),
+                "accounts": [engine.classroom.info(a) for a in cfg.classroom.accounts],
+                "tokens": [{"id": t.id, "name": t.name, "agent": bool(t.agent_id), "classroom": t.classroom}
+                           for t in cfg.mcp_tokens]}
+
+    def classroom_account(aid: str):
+        acc = engine.classroom.account(aid)
+        if not acc:
+            raise HTTPException(404, "no such account")
+        return acc
+
+    @app.get("/api/classroom")
+    async def classroom_get(request: Request):
+        return classroom_out(request)
+
+    @app.post("/api/classroom/connect")
+    async def classroom_connect(payload: dict, request: Request):
+        redirect = gmail_redirect(request)
+        try:
+            url = engine.classroom.start(redirect, str(payload.get("account_id") or "")[:32])
+        except gmailmod.GmailError as e:
+            raise HTTPException(422, str(e)) from e
+        return {"url": url, "paste": gmailmod.is_loopback(redirect), "redirect_uri": redirect}
+
+    @app.put("/api/classroom/accounts/{aid}")
+    async def classroom_rename(aid: str, payload: dict):
+        acc = classroom_account(aid)
+        try:
+            acc.name = type(acc).model_validate({**acc.model_dump(), "name": str(payload.get("name", ""))}).name
+        except ValidationError as e:
+            raise HTTPException(422, "name: 1-64 characters, no control characters or < >") from e
+        store.save()
+        return engine.classroom.info(acc)
+
+    @app.delete("/api/classroom/accounts/{aid}")
+    async def classroom_remove(aid: str):
+        classroom_account(aid)
+        acc = await engine.classroom.remove(aid)
+        return {"ok": True, "email": acc.email}
+
+    @app.post("/api/classroom/accounts/{aid}/check")
+    async def classroom_check(aid: str):
+        acc = classroom_account(aid)
+        try:
+            courses = await engine.classroom.courses(acc)
+        except gmailmod.GmailError as e:
+            raise HTTPException(422, str(e)) from e
+        return {**engine.classroom.info(acc), "courses": len(courses)}
 
     # -- Sessions API (/v1): apps with a "sessions" MCP token start agent sessions -----------------------------------
     # Outside /api/ (no cookie, no CSRF): a bearer token in the header is the whole credential. Bad tokens are

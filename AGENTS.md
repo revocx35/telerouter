@@ -62,6 +62,10 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   from `scopes`. Raise `GmailError` there; never put a refresh/access token into an error text or log line.
 - New agent kinds: a `Driver` subclass in `agents/drivers.py` (files, launch script, prompt text,
   start-up dialogs) and event matching in `AgentRuntime._on_event`.
+- Classroom tools (0.27) live in `classroom.define_tools()` (registered right after Gmail's), scope `classroom`, visibility
+  from `McpToken.classroom` (account ids), never from `scopes`. Read-only on purpose: only `*.readonly` scopes (+
+  `profile.emails`). It reuses Gmail's OAuth client and callback route: a new Google flow must keep `owns(state)`
+  dispatching in `gmail_finish` / the callback, not register another redirect URI.
 - When you change env vars, API or behaviour, update README.md, `.env.example`, `docker-compose.yml`,
   ARCHITECTURE.md and this file.
 - Commits end with the Co-Authored-By trailer; commit as the GitHub noreply identity.
@@ -70,7 +74,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 
 `telerouter/` server (web/app.py API + UI routes, web/static/ the UI, voice/, agents/, router/ calls, sip/ + media/,
 mcp.py, gateway.py = external MCP servers re-served on /mcp, screens.py = smart display home screens, gmail.py = Gmail accounts + gmail_* tools (gmail_imap.py =
-the app-password IMAP/SMTP backend), sso.py, scheduler.py, quiet.py, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
+the app-password IMAP/SMTP backend), classroom.py = Google Classroom accounts + classroom_* tools, sso.py, scheduler.py, quiet.py, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
 helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §2. The Android app is a separate repo
 (telerouter-android) that shows this web UI.
 
@@ -356,17 +360,33 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   names are localized ("[Gmail]/Tüm Postalar"): find them by special-use flags. Keep REST and IMAP behind the same
   `RestMail`/`ImapMail` methods; tools must not branch on the account kind. Tests: `tests/fake_imap.py` is a Gmail-like
   IMAP server over TCP (so the real imaplib parses real wire data). Not yet run against a real mailbox.
+- **Classroom (0.27, `classroom.py`)**: no app-password path exists (no IMAP-like protocol), so it always needs the
+  owner's Google OAuth client, and the Classroom API enabled in that project (403 "has not been used ... or it is
+  disabled" → a readable message). `turnIn`/`patch` on submissions only work for coursework created by the *same*
+  Cloud project, so write tools would be useless for a student: keep it read-only. proto3 JSON drops zero fields: a
+  `dueTime` of `{}` is 00:00 UTC. School (Workspace for Education) admins can block unconfigured apps, and users marked
+  under 18 are blocked by default: the admin must trust the client ID. Tests: fake Google + Classroom behind
+  `httpx.MockTransport` (`tests/test_classroom.py`); not yet run against the real Classroom API.
 - **Sessions API (0.17, `apisessions.py`)**: `/v1/*` is outside `/api/` on purpose (bearer token, no cookie/CSRF), so
   never add a `/v1` route without `api_token()`. A `sessions` token sees only its own sessions (404 for others). Per-session
   MCP files go through `_write_remote` (stdin) into `~/.telerouter/api/<name>/` and are passed as `--settings`/`--mcp-config`;
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.26.0, 2026-11-20)
+## Status (v0.27.0, 2026-11-29)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.27.0 (2026-11-29, owner: "Just like how gmail works can you add google classroom support too to telerouter"):
+**Google Classroom** (`classroom.py`, ARCHITECTURE §6.3): *MCP access → Google Classroom* (connect/reconnect/rename/
+check/remove accounts with Google sign-in, Gmail's OAuth client and callback), one box per account in the token's Edit
+dialog, 8 read-only `classroom_*` tools (incl. `classroom_upcoming`, the homework overview). 7 new tests (OAuth flow,
+single-use state, missing boxes revoked, reconnect as another address, client required, due-date parsing, tools following
+the token, upcoming/overdue/turned-in, course by name, id validation, per-token accounts, refresh, disabled API, revoked
+sign-in, the admin API through Gmail's callback and paste route); 329 tests pass. UI checked in Chromium at 390 px.
+Not yet run against the real Classroom API (prod has no Google OAuth client yet: Gmail there uses app passwords).
 
 0.26.0 (2026-11-20, owner: "a priority setting so i can decide when i say hey jarvis and both my phone and an speaker
 picks it up which one answers"): **Who answers** card on Voice & calls (`VoiceSettings.wake_order`, up/down list;

@@ -74,6 +74,8 @@ class Engine:
         self.gateway = Gateway(self)
         from .gmail import Gmail
         self.gmail = Gmail(self)
+        from .classroom import Classroom
+        self.classroom = Classroom(self)
         from .scheduler import Scheduler
         self.scheduler = Scheduler(self)
         from .messaging import Messaging

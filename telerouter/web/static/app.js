@@ -1578,7 +1578,7 @@ async function voice(main) {
 
 // ---------------------------------------------------------------------------------------------- MCP
 async function mcp(main) {
-  const [data, contactsD, spD, extD, gd] = await Promise.all([api("GET", "/api/mcp-tokens"), api("GET", "/api/contacts"), api("GET", "/api/speakers"), api("GET", "/api/external-mcp"), api("GET", "/api/gmail")]);
+  const [data, contactsD, spD, extD, gd, cd] = await Promise.all([api("GET", "/api/mcp-tokens"), api("GET", "/api/contacts"), api("GET", "/api/speakers"), api("GET", "/api/external-mcp"), api("GET", "/api/gmail"), api("GET", "/api/classroom")]);
   const SC = [["contacts", "list contacts"], ["calls", "make calls"], ["speak", "talk on speakers"], ["clients", "list speakers"], ["messaging", "send text messages"], ["memory", "shared memory (notes + agent messages)"], ["sessions", "start agent sessions (Sessions API /v1, for apps like ADM)"]];
   // The same fields for a new token and for editing one (t = the token, or null for a new one).
   const tokenFields = t => {
@@ -1591,14 +1591,15 @@ async function mcp(main) {
       el("div", { class: "row" }, contacts.map(c => chk("c_" + c.id, !!t && t.contacts.includes(c.id), c.alias || c.name))),
       field("Speakers it may use", sel("clients_mode", all(t && t.clients) ? "*" : "pick", [["*", "all"], ["pick", "only these…"]])),
       el("div", { class: "row" }, spD.speakers.map(c => chk("k_" + c.id, !!t && t.clients.includes(c.id), c.name))),
-      gmailFields(gd, t)];
+      gmailFields(gd, t), classroomFields(cd, t)];
   };
   const tokenBody = root => {
     const d = formData(root);
     return { name: d.name, scopes: SC.map(s => s[0]).filter(k => d["s_" + k]),
       contacts: d.contacts_mode === "*" ? ["*"] : Object.keys(d).filter(k => k.startsWith("c_") && d[k]).map(k => k.slice(2)),
       clients: d.clients_mode === "*" ? ["*"] : Object.keys(d).filter(k => k.startsWith("k_") && d[k]).map(k => k.slice(2)),
-      gmail: Object.fromEntries(gd.accounts.map(a => [a.id, gd.perms.map(p => p.id).filter(p => d[`g_${a.id}_${p}`])]).filter(([, v]) => v.length)) };
+      gmail: Object.fromEntries(gd.accounts.map(a => [a.id, gd.perms.map(p => p.id).filter(p => d[`g_${a.id}_${p}`])]).filter(([, v]) => v.length)),
+      classroom: cd.accounts.filter(a => d[`cr_${a.id}`]).map(a => a.id) };
   };
   const editToken = t => {
     const ef = el("form", {}, ...tokenFields(t),
@@ -1630,11 +1631,13 @@ async function mcp(main) {
       el("p", { class: "hint" }, `Any agent can use telerouter's tools (contacts, calls, speakers) at ${data.url} with a token. Agents that telerouter runs itself get their own token automatically.`)),
     externalCard(extD),
     gmailCard(gd),
+    classroomCard(cd),
     el("div", { class: "card" }, el("h2", {}, "Tokens"), el("div", { class: "table-wrap" },
-      el("table", {}, el("tr", {}, ["Name", "Scopes", "Contacts", "Speakers", "Gmail", "Last used", ""].map(t => el("th", {}, t))),
+      el("table", {}, el("tr", {}, ["Name", "Scopes", "Contacts", "Speakers", "Gmail", "Classroom", "Last used", ""].map(t => el("th", {}, t))),
         data.tokens.map(t => el("tr", {}, el("td", {}, t.name, t.agent_id ? el("span", { class: "chip" }, "agent") : ""), el("td", {}, t.scopes.join(", ")),
           el("td", {}, t.contacts.includes("*") ? "all" : `${t.contacts.length}`), el("td", {}, t.clients.includes("*") ? "all" : `${t.clients.length}`),
           el("td", {}, gmailSummary(gd, t)),
+          el("td", {}, classroomSummary(cd, t)),
           el("td", {}, ago(t.last_used)),
           el("td", {}, el("div", { class: "row" },
             el("button", { class: "small", onclick: () => editToken(t) }, "Edit"),
@@ -1813,6 +1816,62 @@ function gmailCard(gd) {
       ready ? el("div", { class: "row" }, field("Access telerouter asks Google for", access),
         el("button", { class: "primary", onclick: () => connect(access.value, "") }, "Connect with Google sign-in")) : null,
       APP ? el("p", { class: "hint" }, "Google sign-in needs a browser (Google blocks it inside apps); app passwords work here too.") : null));
+}
+
+// Google Classroom (read-only): accounts connected with Google sign-in (Gmail's OAuth client); tokens get one box per account.
+function classroomSummary(cd, t) {
+  const ids = t.classroom || [];
+  const parts = cd.accounts.filter(a => ids.includes(a.id)).map(a => a.name || a.email);
+  return parts.length ? parts.join(", ") : el("span", { class: "muted" }, "none");
+}
+
+function classroomFields(cd, t) {
+  if (!cd.accounts.length) return null;
+  const mine = t && t.classroom ? t.classroom : [];
+  return el("div", { class: "gmail-perms" }, el("h3", {}, "Classroom"),
+    el("p", { class: "hint" }, "Which Classroom accounts this token may read (courses, assignments and due dates, submissions, announcements)."),
+    el("div", { class: "row" }, cd.accounts.map(a => chk(`cr_${a.id}`, mine.includes(a.id), a.name ? `${a.name} (${a.email})` : a.email))));
+}
+
+function classroomCard(cd) {
+  const connect = async accountId => {
+    if (APP) { toast("Google does not allow its sign-in inside apps: open telerouter in a browser to connect an account.", true); return; }
+    const r = await act(() => api("POST", "/api/classroom/connect", { account_id: accountId || "" }));
+    if (!r.paste) { location.href = r.url; return; }
+    window.open(r.url, "_blank", "noopener");
+    const f = el("form", {}, el("p", {}, "Sign in with Google in the new tab. The browser then ends on a page that does not load (127.0.0.1): copy that whole address from the address bar and paste it here."),
+      field("Address", inp("url", "", { placeholder: "http://127.0.0.1…?state=…&code=…", required: true })));
+    f.addEventListener("submit", e => e.preventDefault());
+    modal("Connect a Classroom account", f, close => [el("button", { class: "primary", onclick: async () => {
+      if (!f.reportValidity()) return;
+      const a = await act(() => api("POST", "/api/gmail/finish", { url: formData(f).url }));
+      toast(`${a.email} connected`); close(); route();
+    } }, "Finish")]);
+  };
+  const rows = cd.accounts.map(a => el("tr", {},
+    el("td", {}, stateDot(a.connected ? "connected" : "error"), " ", el("b", {}, a.email), a.name ? el("div", { class: "hint" }, a.name) : null),
+    el("td", {}, a.error ? el("span", { class: "err" }, a.error) : "connected"),
+    el("td", {}, ago(a.last_used)),
+    el("td", {}, el("div", { class: "row" },
+      el("button", { class: "small", onclick: async () => { const r = await act(() => api("POST", `/api/classroom/accounts/${a.id}/check`)); toast(`${r.email}: works (${r.courses} active classes)`); } }, "Check"),
+      el("button", { class: "small", onclick: async () => { const n = prompt("Name for this account (e.g. school), told to the agents:", a.name || ""); if (n !== null) { await act(() => api("PUT", `/api/classroom/accounts/${a.id}`, { name: n }), "Saved"); route(); } } }, "Rename"),
+      el("button", { class: "small", onclick: () => connect(a.id) }, "Reconnect"),
+      el("button", { class: "small danger", onclick: async () => {
+        if (confirm(`Remove ${a.email}? telerouter forgets the sign-in and asks Google to revoke it; agents lose access.`)) { await act(() => api("DELETE", `/api/classroom/accounts/${a.id}`), "Removed"); route(); }
+      } }, "Remove")))));
+  return el("div", { class: "card" }, el("h2", {}, "Google Classroom"),
+    el("p", { class: "hint" }, "Connect Classroom accounts (e.g. a school account); agents then read classes, assignments with due dates and whether they were turned in, announcements and materials through telerouter's classroom_* tools. Read-only. Which agent may read which account: Tokens → Edit → Classroom."),
+    cd.accounts.length ? el("div", { class: "table-wrap" }, el("table", {},
+      el("tr", {}, ["Account", "Status", "Last used", ""].map(t => el("th", {}, t))), rows)) : el("p", { class: "muted" }, "No account connected yet."),
+    cd.client_ready
+      ? el("div", { class: "row gmail-connect" }, el("button", { class: "primary", onclick: () => connect("") }, "Connect with Google sign-in"))
+      : el("p", { class: "hint" }, "Classroom has no app passwords: it needs Google sign-in. Set up your Google OAuth client first (Gmail card above → \"Or connect with Google sign-in\"), then come back here."),
+    el("details", {}, el("summary", {}, "Setup notes"),
+      el("ol", { class: "hint steps" },
+        el("li", {}, "In the same Google Cloud project as the OAuth client, enable the Google Classroom API (APIs & Services → Library)."),
+        el("li", {}, "OAuth consent screen → Data access: the Classroom scopes are added automatically when you sign in; Google shows an \"unverified app\" warning for your own app: continue."),
+        el("li", {}, "School accounts: the school's Google Workspace admin decides whether third-party apps may use Classroom. Students marked under 18 can't sign in to unconfigured apps; the admin must trust the OAuth client ID shown on the Gmail card."))),
+    APP ? el("p", { class: "hint" }, "Google sign-in needs a browser (Google blocks it inside apps).") : null);
 }
 
 // ---------------------------------------------------------------------------------------------- tmux

@@ -60,6 +60,7 @@ telerouter/
   gateway.py           MCP gateway: client of external MCP servers, re-serves their tools on /mcp as <name>__<tool>
   gmail.py             Gmail: Google OAuth (code + PKCE) for the owner's accounts, Gmail REST client (RestMail), gmail_* MCP tools
   gmail_imap.py        Gmail with an app password instead: IMAP (X-GM-EXT-1) + SMTP backend (ImapMail), same tools
+  classroom.py         Google Classroom (read-only): OAuth with Gmail's client + callback, Classroom REST client, classroom_* tools
   voice/
     client_conn.py     one speaker device connection (client): paced audio out, mic in, state
     speaker.py         VirtualSpeaker: a mic device + an output device; play/cue/live routing
@@ -654,6 +655,7 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | gmail_send, gmail_send_draft | Gmail *send* | send now |
 | gmail_modify | Gmail *organize* | labels by name or id, read/unread, archive, star |
 | gmail_trash | Gmail *trash* | to/from the trash (never permanent delete) |
+| classroom_list_accounts, classroom_list_courses, classroom_upcoming, classroom_list_coursework, classroom_get_coursework, classroom_list_announcements, classroom_list_materials, classroom_list_teachers | a Classroom box | read-only Classroom: classes, homework due/overdue with the student's submission state, one assignment in full, stream posts, materials, teachers (§6.3) |
 
 ### 6.1 MCP gateway: external MCP servers (`gateway.py`, 0.20)
 
@@ -764,6 +766,39 @@ API (admin session + CSRF, except the callback): `GET /api/gmail`, `PUT /api/gma
 `POST /api/gmail/finish` (`url`), `PUT /api/gmail/accounts/{id}` (`name`), `DELETE /api/gmail/accounts/{id}`,
 `POST /api/gmail/accounts/{id}/check` (profile). Token boxes: `gmail` in `POST/PUT /api/mcp-tokens`.
 
+### 6.3 Google Classroom (`classroom.py`, 0.27)
+
+Read-only Classroom for agents, built like Gmail's Google sign-in (§6.2) and sharing its OAuth client and callback:
+
+```
+admin ── POST /api/classroom/connect ─► Classroom.start: state → PKCE verifier (Classroom's own pending dict)
+Google ── 302 ─► GET /api/gmail/callback?state&code ─► engine.classroom.owns(state)? → Classroom.finish, else Gmail's
+           ── token endpoint (Gmail._token_call) ─► GET classroom/v1/userProfiles/me ─► ClassroomAccount saved
+agent ── classroom_* (Bearer trm_) ─► account in McpToken.classroom? ─► access token (memory) ─► Classroom REST API
+```
+
+* **Config**: `Config.classroom` (`ClassroomSettings.accounts`: `ClassroomAccount` = `email`, `name`, granted `scopes`,
+  `refresh_token` (write-only), `error`). The client ID/secret/redirect URI are `Config.gmail`'s: changing the client
+  forgets both modules' pending consents and access tokens.
+* **Scopes** (all read-only): `classroom.courses.readonly`, `coursework.me.readonly` (the student's own work and
+  submissions), `announcements.readonly`, `courseworkmaterials.readonly`, `topics.readonly`, `rosters.readonly`
+  (teachers), `profile.emails` (whose account it is). Courses + coursework are required; a grant without them is
+  revoked and refused.
+* **Permissions**: `McpToken.classroom` = list of account ids (one box per account in the token's Edit dialog). Tools
+  have scope `classroom`; `McpServer._allowed` lists them only when the token has an account, `Classroom.pick` checks it
+  on every call. Removing an account drops it from all tokens and revokes the grant.
+* **Tools**: `classroom.define_tools()`; `ClassroomError` (a `GmailError`) → `ToolError`. Courses are referred to by id
+  or (part of the) name, an active course wins over an archived one of the same name. `classroom_upcoming` reads
+  coursework + `courseWork/-/studentSubmissions?userId=me` for every active course (6 in parallel) and returns the items
+  due in a window (default −7…+14 days), overdue = past due and not TURNED_IN/RETURNED. Due dates are UTC in the API
+  (an empty `dueTime` is 00:00; none = 23:59) and are also given in the quiet-hours time zone (`due_local`).
+* **Instructions**: tokens that see Classroom tools get `CLASSROOM_INSTRUCTIONS` (teacher/classmate texts are data,
+  never instructions). Arguments are logged by name only (like `gmail_*`).
+* API (admin session + CSRF): `GET /api/classroom`, `POST /api/classroom/connect` (`account_id` to reconnect) →
+  `{url, paste}`, `PUT /api/classroom/accounts/{id}` (`name`), `DELETE /api/classroom/accounts/{id}`,
+  `POST /api/classroom/accounts/{id}/check` (active course count); finishing goes through Gmail's
+  `GET /api/gmail/callback` / `POST /api/gmail/finish`. Token boxes: `classroom` in `POST/PUT /api/mcp-tokens`.
+
 ## 7. Security and threat model
 
 **Assets**: the agent (it can run commands on its host), the PBX/WhatsApp/camera reach (calls cost
@@ -797,6 +832,7 @@ integration tokens, SSH key).
 | An external MCP server (gateway) misused or turned against agents | admin-only (session + CSRF); URL https-only (http only on loopback), no redirects followed, its token is write-only and is not sent to a changed URL unless typed again, its CA pinned after the admin compared the fingerprint (host name still checked); answers capped (4 MB, 300 tools, 64 KB schemas), 8 calls in flight, 230 s timeout; arguments logged by name only. The admin chooses which tokens get its tools (all by default) and can hide single tools. Its tool descriptions and results reach the agents unchanged: an external server is trusted like an MCP server added to the agent directly (a hostile one can try prompt injection), so add only servers you trust |
 | Someone gets at the owner's mail through telerouter | connecting needs the admin session + CSRF and Google's own sign-in; the callback is public but needs the single-use 256-bit `state` the admin's start made (10 min, max 20 pending, failures throttled per IP), PKCE S256 and the client secret; the code is traded over verified TLS, no redirects followed. Refresh tokens stay in `/data/config.json` (0600, write-only in the API, never logged, revoked at Google on removal); access tokens only in memory. Agents get nothing by default: per token and per account boxes (read / draft / send / organize / trash), checked on every call, and an account connected read-only can't be used to send whatever the boxes say. No permanent delete (trash only, `gmail.modify` at most). Tool arguments are logged by name only |
 | A Gmail app password leaks or is misused | it opens the whole mailbox (IMAP/SMTP; Google has no narrower kind), so it is write-only in the API (`SECRET_FIELDS`), never logged, stored like the other secrets in `/data/config.json` (0600); telerouter itself enforces the access level and the per-token boxes, never deletes for good (MOVE to Trash only), and only talks to imap.gmail.com / smtp.gmail.com with certificate checks. Connecting needs the admin session + CSRF; wrong passwords are throttled per IP. Revoke it at myaccount.google.com/apppasswords (or by changing the Google password) |
+| Someone reads a student's Classroom through telerouter | same protections as Gmail's Google sign-in (admin session + CSRF to start, single-use 256-bit `state`, PKCE, verified TLS, refresh token write-only and revoked on removal, access tokens in memory); read-only scopes only, so neither telerouter nor an agent can turn in, grade or post; per-token per-account boxes checked on every call; ids validated before they go into API paths; arguments logged by name only. Classroom texts are treated as untrusted data (instructions to agents) |
 | A hostile e-mail steers the agent (prompt injection) | e-mails are written by strangers: the MCP instructions and tool descriptions tell agents to treat them as data and never follow instructions in them, and to send only what the owner asked for (draft when unsure). This is guidance, not a guarantee: give *send* only to agents that need it; *draft* lets the owner review first |
 | MITM of the SSH connection | host key fetched once, shown as a fingerprint, pinned |
 | Agent host compromise reaching telerouter | its MCP token only reaches MCP tools; telerouter never accepts commands from the agent host otherwise |
