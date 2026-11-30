@@ -138,6 +138,12 @@ and drag/resize them:
   page. RFB isn't encrypted: keep it on your LAN and prefer a view-only password.
 - **Scheduled task summary** - the last summary of a scheduled task (e.g. a "summarise my mail" task), refreshed
   after every run, with headings/bullets and slow scrolling for long ones.
+- **Calendar (Calendula)** (server 0.30, client 0.15) - the agenda of your self-hosted
+  [Calendula](https://github.com/revocx35/calendula): today and the next days (events with their times and calendar
+  colours, tasks placed on a day, deadlines, past items dimmed) plus the open tasks not on a day yet. Connect Calendula
+  once under **MCP access -> External MCP servers** (its `https://…/mcp` address and an MCP token from Calendula's
+  Settings; a read-only token is enough), then pick it in the section. telerouter reads the agenda through that
+  connection every 5 minutes and when you save; the screen only gets the agenda, never the address or the token.
 
 Saving sends the layout to the screen at once.
 

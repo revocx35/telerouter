@@ -523,6 +523,16 @@ async def test_display_home_screen_keeps_secrets_allows_only_its_frames_and_serv
     assert clean_screen({"panels": [{"id": "x", "kind": "web", "url": "javascript:1"},
                                     {"id": "<y>", "kind": "task", "task_id": "t"},
                                     {"id": "z", "kind": "shell"}]})["panels"] == []
+    from telerouter_client.display import clean_calendars
+    cs = clean_screen({"panels": [{"id": "cal", "kind": "calendar", "days": 99, "mcp_server": "x", "show_todo": False}]})
+    assert cs["panels"][0]["days"] == 31 and cs["panels"][0]["show_todo"] is False and "mcp_server" not in cs["panels"][0]
+    cals = clean_calendars({"cal": {"status": "ok", "days": [
+        {"date": "2026-12-01", "items": [{"kind": "evil", "title": "x" * 500, "color": "red;}", "all_day": 1}]},
+        {"date": "<script>", "items": []}], "todo": [{"title": "t", "color": "#00ff00"}, 5]}, "<x>": {}, "b": 3})
+    assert list(cals) == ["cal"] and len(cals["cal"]["days"]) == 1
+    it = cals["cal"]["days"][0]["items"][0]
+    assert it["kind"] == "event" and len(it["title"]) == 200 and it["color"] == "" and it["all_day"] is False
+    assert cals["cal"]["todo"] == [{"title": "t", "color": "#00ff00", "calendar": "", "deadline": ""}]
     srv = _FakeVnc()
     vport = await srv.start()
     port = _free_port()

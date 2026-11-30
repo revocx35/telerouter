@@ -151,7 +151,7 @@ FINISHED or 60 s, 16 connections max, 8 KiB request head, no other paths.
 | server -> client | binary | audio to play, 16 kHz mono PCM16 LE, ~100 ms chunks |
 | server -> client | `{"type":"state","state":...}` | idle, listening, thinking, speaking, ringing, call |
 | server -> client | `{"type":"flush"}` | drop queued playback now (barge-in, call ended) |
-| server -> client | `{"type":"display","screen","font_family","tasks"}` | (hello `"display": true`, 0.23) the smart display's settings + home screen; sent on connect, on save and when a shown task runs |
+| server -> client | `{"type":"display","screen","font_family","tasks","calendars"}` | (hello `"display": true`, 0.23) the smart display's settings + home screen; sent on connect, on save, when a shown task runs and when a shown agenda changes (0.30) |
 | client -> server | `{"type":"display_size","width","height"}` | (display clients) the page's size, for the layout editor's aspect ratio |
 | server -> client | `{"type":"ping"}` / `{"type":"config","volume","server_version","client_id","name","assistant","language","features"}` | keep-alive, settings, which device this is; `features: ["utterance"]` since 0.16; `assistant` = the name of the agent that answers this speaker (0.19, for the smart display) |
 
@@ -228,11 +228,24 @@ the home screen returns, the clock (centre x/y in %, size in % of the screen hei
 or a custom installed font name, weight, colour, date/seconds/12 h) and up to 12 `ScreenPanel` sections at
 x/y/w/h in % of the screen: `web` (a sandboxed iframe, optional reload and zoom), `vnc` (host/port/password/fps/fit),
 `rtsp` (0.24: `rtsp_url` without credentials + `username` + `password`; a pasted `rtsp://user:pass@…` is split by
-`ScreenPanel._split_rtsp`, in the browser too) or `task` (a scheduled task's last successful `reply` + the newest error). The server sends the whole thing as one
+`ScreenPanel._split_rtsp`, in the browser too) `task` (a scheduled task's last successful `reply` + the newest error) or `calendar` (0.30: `mcp_server` = an
+`ExternalMcpServer` id, `days` 1-31, `show_todo`). The server sends the whole thing as one
 `display` message on hello, on `PUT /api/screens/{client_id}`, and when a run of a shown task starts or ends
 (`Scheduler._screens` -> `screens.task_changed`). Positions are percentages so one layout fits any resolution; the
 page reports its size (`/size` -> `display_size`) so the web editor (*Screens* page, pointer-event drag/resize,
 CSSOM positioning only) draws the screen to scale.
+
+**Calendar sections** (server 0.30, client 0.15): Calendula is reached through the MCP gateway connection the owner
+already made (no second address/token in the screen settings). `screens.refresh_calendars` calls only read tools —
+`get_context` (Calendula's own "today" and "now", so the owner's timezone decides the day), `get_agenda` (today ..
+today+days-1), `list_calendars` (colours) and, with `show_todo`, `list_tasks status=unplaced` — once per distinct
+(server, days, show_todo), turns the answer into plain day lists (`agenda_view`: all-day events spanning several days
+on each day, events begun earlier marked `continued`, a placed task not repeated as that day's deadline, colours only
+`#rrggbb`, text cut) and keeps it in `Engine.screen_calendars`. `calendar_loop` refreshes every 5 min (1 min while a
+server is not connected); saving a screen or a display connecting refreshes that screen at once. A screen is pushed
+only when its agenda changed; a failed read keeps the last agenda as `stale` with the error. The client
+(`clean_calendars`) re-checks every field before the page sees it; the page renders with `textContent` only and dims
+items whose end is before the device's local time.
 
 On the client, `Display.set_screen` keeps the VNC credentials in the process (`_vnc_cfg`) and gives the page only
 `clean_screen()` (no passwords, numbers clamped, only http(s) frames). VNC viewers (`vnc.py`: RFB 3.3-3.8, security

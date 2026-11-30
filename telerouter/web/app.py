@@ -1130,6 +1130,8 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         return {"screens": [screen_out(c) for c in shown],
                 "other_devices": [{"id": c.id, "name": c.name} for c in cfg.clients if c not in shown],
                 "tasks": [{"id": t.id, "name": t.name} for t in cfg.tasks],
+                "calendars": [{"id": x.id, "name": x.name, "enabled": x.enabled,
+                               "status": engine.gateway.info(x.id)["status"]} for x in cfg.external_mcp],
                 "fonts": [{"id": k, "family": v} for k, v in FONTS.items()],
                 "defaults": Screen(client_id="").model_dump(exclude={"client_id"})}
 
@@ -1151,6 +1153,9 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         known = {t.id for t in cfg.tasks}
         if any(p.kind == "task" and p.task_id not in known for p in new.panels):
             raise HTTPException(422, "a section shows a scheduled task that does not exist")
+        servers = {x.id for x in cfg.external_mcp}
+        if any(p.kind == "calendar" and p.mcp_server not in servers for p in new.panels):
+            raise HTTPException(422, "a calendar section uses an MCP server that does not exist")
         new = screensmod.merge_secrets(new, old)
         if old:
             cfg.screens[cfg.screens.index(old)] = new
@@ -1160,6 +1165,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             cfg.screens.append(new)
         store.save()
         sent = await screensmod.push(engine, cid)
+        screensmod.calendar_soon(engine, cid)
         log.info("screen '%s' saved (%d sections)%s", c.name, len(new.panels), ", sent to the device" if sent else "")
         return {**screen_out(c), "sent": sent}
 
@@ -2256,6 +2262,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                     store.save()
                     if conn.display:
                         await conn.send_json(screensmod.message(engine, client.id))
+                        screensmod.calendar_soon(engine, client.id)
                     vs = engine.speaker_for_mic(client.id)
                     if vs and conn.device_stt:    # the phone connects the moment it hears "Hey Jarvis"
                         engine.voice.phone_woke(vs)

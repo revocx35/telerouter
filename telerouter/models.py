@@ -1030,7 +1030,7 @@ class ScreenClock(BaseModel):
 class ScreenPanel(BaseModel):
     """One section of the home screen."""
     id: str = Field(default_factory=new_id)
-    kind: Literal["web", "vnc", "rtsp", "task"] = "web"
+    kind: Literal["web", "vnc", "rtsp", "task", "calendar"] = "web"
     title: str = ""                                      # shown above the section ("" = none)
     x: float = Field(default=5.0, ge=0, le=100)          # top-left corner and size, % of the screen
     y: float = Field(default=5.0, ge=0, le=100)
@@ -1052,6 +1052,10 @@ class ScreenPanel(BaseModel):
     username: str = ""
     # task: the last summary of a scheduled task
     task_id: str = ""
+    # calendar: the agenda of a Calendula server connected under MCP access -> External MCP servers (screens.py)
+    mcp_server: str = ""                                 # ExternalMcpServer.id
+    days: int = Field(default=7, ge=1, le=31)            # today and the days after it
+    show_todo: bool = True                               # also list open tasks that are not on a day yet
 
     @field_validator("id")
     @classmethod
@@ -1129,6 +1133,8 @@ class ScreenPanel(BaseModel):
             raise ValueError("a camera section needs the camera's rtsp:// address")
         if self.kind == "task" and not self.task_id:
             raise ValueError("pick the scheduled task to show")
+        if self.kind == "calendar" and not self.mcp_server:
+            raise ValueError("pick the calendar server to show")
         self.w = min(self.w, 100 - self.x) if self.x + self.w > 100 else self.w
         self.h = min(self.h, 100 - self.y) if self.y + self.h > 100 else self.h
         return self

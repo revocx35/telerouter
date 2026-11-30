@@ -446,8 +446,8 @@ async function speakers(main) {
 // ---------------------------------------------------------------------------------------------- screens
 // Smart displays: a speaker device whose client serves the display page (client >= 0.12). Its home screen is a
 // clock plus sections (website / VNC / a scheduled task's summary), placed in percent of the screen.
-const PANEL_KINDS = [["rtsp", "Camera (RTSP)"], ["web", "Website"], ["vnc", "VNC (remote screen, NVR)"], ["task", "Scheduled task summary"]];
-const PANEL_LABEL = { web: "Website", vnc: "VNC", rtsp: "Camera", task: "Task summary" };
+const PANEL_KINDS = [["rtsp", "Camera (RTSP)"], ["web", "Website"], ["vnc", "VNC (remote screen, NVR)"], ["task", "Scheduled task summary"], ["calendar", "Calendar (Calendula)"]];
+const PANEL_LABEL = { web: "Website", vnc: "VNC", rtsp: "Camera", task: "Task summary", calendar: "Calendar" };
 
 async function screensPage(main, rest) {
   const d = await api("GET", "/api/screens");
@@ -508,6 +508,10 @@ async function screensPage(main, rest) {
     if (p.kind === "web") { try { return new URL(p.url).host; } catch { return p.url || "no address yet"; } }
     if (p.kind === "vnc") return p.host ? `${p.host}:${p.port}` : "no server yet";
     if (p.kind === "rtsp") { const m = /^rtsps?:\/\/([^/?]+)/.exec(p.rtsp_url || ""); return m ? m[1] : "no address yet"; }
+    if (p.kind === "calendar") {
+      const m = d.calendars.find(x => x.id === p.mcp_server);
+      return m ? `${m.name} · ${p.days === 1 ? "today" : p.days + " days"}` : "pick the calendar server";
+    }
     const t = d.tasks.find(x => x.id === p.task_id);
     return t ? t.name : "pick a task";
   }
@@ -631,6 +635,13 @@ async function screensPage(main, rest) {
       field("Password", el("input", { type: "password", name: "password", autocomplete: "new-password", placeholder: p.password_set ? "unchanged" : "none" }), "Kept in telerouter and sent only to this screen's client. Use a view-only password if the server has one."),
       field("Pictures per second", num("fps", p.fps, { min: 0.2, max: 10, step: 0.1 })),
       field("Fit", sel("fit", p.fit, [["contain", "whole picture"], ["cover", "fill, crop the edges"], ["fill", "stretch"]]))]
+      : p.kind === "calendar" ? [
+      field("Calendar server", sel("mcp_server", p.mcp_server, [["", d.calendars.length ? "pick the server…" : "none yet: add Calendula under MCP access → External MCP servers"],
+        ...d.calendars.map(m => [m.id, m.name + (m.status === "connected" ? "" : ` (${m.status})`)])]),
+        "Your Calendula, connected under MCP access → External MCP servers (its MCP address and a read-only token are enough). telerouter reads the agenda every 5 minutes and when you save; the screen never gets the token."),
+      field("Days to show", num("days", p.days, { min: 1, max: 31 }), "Today and the days after it. Empty days after today are left out."),
+      field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 })),
+      el("div", { class: "row" }, chk("show_todo", p.show_todo, "Also list tasks that are not on a day yet (To do)"))]
       : [
       field("Scheduled task", sel("task_id", p.task_id, [["", "pick a task…"], ...d.tasks.map(t => [t.id, t.name])]), "Shows the summary of its last successful run and updates after every run. Long summaries scroll slowly."),
       field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 }))];
@@ -667,8 +678,13 @@ async function screensPage(main, rest) {
     const n = sc.panels.length;
     const p = { id, kind, title: "", x: clamp(4 + n * 3, 0, 60), y: clamp(6 + n * 3, 0, 60), w: 36, h: 36, font_size: 2.4,
       url: "", refresh_minutes: 0, zoom: 100, host: "", port: 5900, password: "", fps: 2, fit: "contain", task_id: "",
-      rtsp_url: "", username: "" };
+      rtsp_url: "", username: "", mcp_server: "", days: 7, show_todo: true };
     if (kind === "task" && d.tasks.length) p.task_id = d.tasks[0].id;
+    if (kind === "calendar") {
+      const m = d.calendars.find(x => /calend/i.test(x.name)) || (d.calendars.length === 1 ? d.calendars[0] : null);
+      if (m) p.mcp_server = m.id;
+      p.w = 30; p.h = 60;
+    }
     sc.panels.push(p);
     selected = id;
     draw(); drawProps();

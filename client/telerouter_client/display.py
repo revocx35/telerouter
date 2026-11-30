@@ -13,7 +13,8 @@ The data comes from the speaker's own WebSocket session (hello `"transcript": tr
 * strict CSP (no inline script or style), the page builds its DOM with textContent only.
 
 Home screen (client 0.12, server 0.23): the server sends the screen's settings and layout (`display` message:
-clock position/size/font, sections showing a website, a VNC server or a scheduled task's last summary). Website
+clock position/size/font, sections showing a website, a VNC server, a scheduled task's last summary or (client
+0.15, server 0.30) a Calendula agenda the server reads and sends as plain data). Website
 sections are frames: only their origins are allowed (`frame-src`), sandboxed, no referrer. VNC and camera (RTSP)
 sections are viewed by this client itself (vnc.py, camera.py) and handed to the page as PNG/JPEG pictures on
 `/feed/<section id>`; their credentials never reach the page. The VNC
@@ -82,7 +83,7 @@ def clean_screen(sc) -> dict | None:
         "panels": [],
     }
     for p in (sc.get("panels") or [])[:MAX_PANELS]:
-        if not isinstance(p, dict) or p.get("kind") not in ("web", "vnc", "rtsp", "task"):
+        if not isinstance(p, dict) or p.get("kind") not in ("web", "vnc", "rtsp", "task", "calendar"):
             continue
         pid = str(p.get("id") or "")
         if not PANEL_ID_RE.match(pid):
@@ -99,9 +100,45 @@ def clean_screen(sc) -> dict | None:
         elif p["kind"] in ("vnc", "rtsp"):
             q.update(fps=_num(p.get("fps"), 0.2, 10, 2), fit=p.get("fit") if p.get("fit") in ("contain", "cover", "fill")
                      else "contain")
+        elif p["kind"] == "calendar":
+            q.update(days=int(_num(p.get("days"), 1, 31, 7)), show_todo=p.get("show_todo") is not False)
         else:
             q.update(task_id=str(p.get("task_id") or "")[:32])
         out["panels"].append(q)
+    return out
+
+
+def _s(v, n: int) -> str:
+    return str(v)[:n] if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+
+
+def _color(v) -> str:
+    return v if isinstance(v, str) and re.match(r"^#[0-9a-fA-F]{6}$", v) else ""
+
+
+def clean_calendars(cals) -> dict:
+    """The server's agenda per calendar section, reduced to the plain fields the page draws."""
+    out = {}
+    for k, v in list(cals.items())[:MAX_PANELS] if isinstance(cals, dict) else []:
+        if not isinstance(v, dict) or not PANEL_ID_RE.match(str(k)):
+            continue
+        days = []
+        for d in (v.get("days") or [])[:31] if isinstance(v.get("days"), list) else []:
+            if not isinstance(d, dict) or not re.match(r"^\d{4}-\d{2}-\d{2}$", str(d.get("date") or "")):
+                continue
+            items = [{"kind": x.get("kind") if x.get("kind") in ("event", "task", "deadline") else "event",
+                      "title": _s(x.get("title"), 200), "time": _s(x.get("time"), 5), "end": _s(x.get("end"), 5),
+                      "calendar": _s(x.get("calendar"), 60), "color": _color(x.get("color")),
+                      "location": _s(x.get("location"), 100), "all_day": x.get("all_day") is True,
+                      "done": x.get("done") is True, "continued": x.get("continued") is True}
+                     for x in (d.get("items") or [])[:200] if isinstance(x, dict)]
+            days.append({"date": d["date"], "items": items})
+        todo = [{"title": _s(x.get("title"), 200), "color": _color(x.get("color")), "calendar": _s(x.get("calendar"), 60),
+                 "deadline": _s(x.get("deadline"), 16)}
+                for x in (v.get("todo") or [])[:30] if isinstance(v.get("todo"), list) and isinstance(x, dict)]
+        out[str(k)] = {"status": _s(v.get("status"), 20), "error": _s(v.get("error"), 300),
+                       "server": _s(v.get("server"), 64), "today": _s(v.get("today"), 10), "now": _s(v.get("now"), 16),
+                       "days": days, "todo": todo}
     return out
 
 
@@ -155,6 +192,7 @@ class Display:
         self.screen: dict | None = None          # what the page shows on the home screen (no secrets)
         self.font_family = ""
         self.tasks: dict = {}
+        self.calendars: dict = {}
         self._feed_cfg: dict[str, tuple] = {}    # section id -> viewer key (with credentials): stays in this process
         self.feeds: dict = {}                    # section id -> VncViewer / RtspViewer (only while a page is open)
         self.size: tuple[int, int] | None = None
@@ -166,7 +204,7 @@ class Display:
     def snapshot(self) -> dict:
         return {"type": "snapshot", "name": self.name, "assistant": self.assistant, "connected": self.connected,
                 "state": self.state, "turns": self.turns, "partial": self.partial, "screen": self.screen, "font_family": self.font_family,
-                "tasks": self.tasks, "frames": self.frame_origins()}
+                "tasks": self.tasks, "calendars": self.calendars, "frames": self.frame_origins()}
 
     def set_screen(self, msg: dict) -> None:
         """The server's `display` message: settings + home-screen layout (+ VNC/camera credentials, kept here)."""
@@ -180,6 +218,7 @@ class Display:
                                     "text": str(v.get("text") or "")[:6000], "error": str(v.get("error") or "")[:300],
                                     "running": v.get("running") is True}
                       for k, v in list(tasks.items())[:MAX_PANELS] if isinstance(v, dict)}
+        self.calendars = clean_calendars(msg.get("calendars"))
         cfg = {}
         for p in (sc.get("panels") or [])[:MAX_PANELS] if isinstance(sc, dict) else []:
             if not isinstance(p, dict) or not PANEL_ID_RE.match(str(p.get("id") or "")):
@@ -194,7 +233,7 @@ class Display:
         self._feed_cfg = cfg
         self._sync_feeds()
         self._push({"type": "screen", "screen": self.screen, "font_family": self.font_family, "tasks": self.tasks,
-                    "frames": self.frame_origins()})
+                    "calendars": self.calendars, "frames": self.frame_origins()})
 
     def _sync_feeds(self) -> None:
         """Run a viewer per VNC/camera section while a page is open; stop the others."""
@@ -528,6 +567,23 @@ body.active #home { opacity:0; }
 .task .err { color:var(--off); margin-top:.5em; font-size:.85em; }
 .task .empty { color:var(--dim); }
 .running { color:var(--think); }
+.calendar .text { position:absolute; inset:0; padding:.4vh 1.6vh 1.6vh; overflow:hidden; line-height:1.35; }
+.cal-day { margin:0 0 .7em; }
+.cal-dh { display:flex; gap:.6em; align-items:baseline; font-weight:600; margin-bottom:.3em; color:var(--fg); }
+.cal-dh small { font-weight:400; color:var(--dim); font-size:.8em; }
+.cal-day.today .cal-dh { color:var(--accent); }
+.cal-it { display:flex; gap:.6em; align-items:baseline; margin:.18em 0; }
+.cal-t { flex:none; width:3.2em; color:var(--dim); font-variant-numeric:tabular-nums; font-size:.9em; }
+.cal-dot { flex:none; width:.55em; height:.55em; border-radius:50%; background:var(--accent); align-self:center; }
+.cal-dot.task { border-radius:.12em; background:transparent; border:.12em solid var(--accent); }
+.cal-dot.deadline { border-radius:0; transform:rotate(45deg); }
+.cal-x { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cal-x small { color:var(--dim); font-size:.8em; margin-left:.5em; }
+.cal-it.past { opacity:.45; }
+.cal-it.done .cal-x { text-decoration:line-through; opacity:.55; }
+.cal-it.deadline .cal-x::before { content:"Due: "; color:var(--think); }
+.cal-none { color:var(--dim); font-size:.9em; margin:.1em 0 .2em; }
+.cal-err { color:var(--off); font-size:.85em; margin-bottom:.5em; }
 #talk { position:absolute; inset:0; padding:10vh 7vw 6vh; display:flex; flex-direction:column; align-items:center;
   opacity:0; pointer-events:none; transition:opacity .5s ease; z-index:2; }
 body.active #talk { opacity:1; background:var(--bg); }
@@ -576,7 +632,7 @@ JS = r"""
   var nameEl = document.getElementById("name"), dot = document.getElementById("dot");
   var clockEl = document.getElementById("clock"), panelsEl = document.getElementById("panels");
   var state = "offline", turns = [], lastActivity = 0, assistant = "Assistant", partial = "";
-  var screen = DEFAULT, tasks = {}, built = {};          // built: section id -> { key, root, update, stop }
+  var screen = DEFAULT, tasks = {}, calendars = {}, built = {};          // built: section id -> { key, root, update, stop }
   var frames = null;           // the websites' origins this page's CSP (frame-src) was served with
 
   function el(tag, cls, text) {
@@ -690,7 +746,7 @@ JS = r"""
   function build(p) {
     var root = el("div", "panel " + p.kind), head = null, small = null;
     place(root, p);
-    if (p.title || p.kind === "task") {
+    if (p.title || p.kind === "task" || p.kind === "calendar") {
       head = el("h3", "", "");
       head.appendChild(el("span", "", p.title));
       small = el("small", "");
@@ -701,6 +757,7 @@ JS = r"""
     root.appendChild(bodyEl);
     if (p.kind === "web") return web(p, root, bodyEl);
     if (p.kind === "vnc" || p.kind === "rtsp") return feed(p, root, bodyEl);
+    if (p.kind === "calendar") return calendar(p, root, bodyEl, head, small);
     return task(p, root, bodyEl, head, small);
   }
 
@@ -812,11 +869,86 @@ JS = r"""
     return { root: root, update: update, stop: function () {} };
   }
 
+  function dayName(iso, today) {
+    var d = new Date(iso + "T12:00:00"), t = new Date(today + "T12:00:00");
+    var n = Math.round((d - t) / 86400000);
+    if (n === 0) return "Today";
+    if (n === 1) return "Tomorrow";
+    return d.toLocaleDateString([], { weekday: "long" });
+  }
+
+  function calendar(p, root, box, head, small) {
+    var text = el("div", "text");
+    text.style.fontSize = p.font_size + "vh";
+    box.appendChild(text);
+    var last = "";
+    function update() {
+      var c = calendars[p.id] || { status: "loading", error: "", days: [], todo: [] };
+      if (!p.title && head) head.firstChild.textContent = "Calendar";
+      small.textContent = c.status === "stale" ? "not updated" : "";
+      small.className = c.status === "stale" ? "running" : "";
+      // the current minute decides what is past: redraw when it (or the data) changes
+      var now = c.now ? localNow() : "", sig = JSON.stringify(c) + now;
+      if (sig === last) return;
+      last = sig;
+      while (text.firstChild) text.removeChild(text.firstChild);
+      if (c.error) text.appendChild(el("div", "cal-err", c.error));
+      if (c.status === "loading") { text.appendChild(el("div", "cal-none", "Loading the calendar…")); return; }
+      var today = c.today || (c.days[0] || {}).date || "";
+      c.days.forEach(function (d) {
+        var wrap = el("div", "cal-day" + (d.date === today ? " today" : ""));
+        var dh = el("div", "cal-dh", dayName(d.date, today));
+        dh.appendChild(el("small", "", new Date(d.date + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "long" })));
+        wrap.appendChild(dh);
+        if (!d.items.length) {
+          if (d.date === today || c.days.length <= 3) wrap.appendChild(el("div", "cal-none", "Nothing planned"));
+          else return;
+        }
+        d.items.forEach(function (it) {
+          var end = it.end && it.end !== it.time ? it.end : it.time;
+          var past = !!now && !it.all_day && d.date + "T" + (end || "99:99") <= now;
+          var row = el("div", "cal-it " + it.kind + (it.done ? " done" : "") + (past ? " past" : ""));
+          row.appendChild(el("span", "cal-t", it.all_day ? (it.kind === "event" ? "all day" : "") : it.time));
+          var dotEl = el("span", "cal-dot " + it.kind);
+          if (it.color) { if (it.kind === "task") dotEl.style.borderColor = it.color; else dotEl.style.background = it.color; }
+          row.appendChild(dotEl);
+          var x = el("span", "cal-x", it.title);
+          if (it.location) x.appendChild(el("small", "", it.location));
+          row.appendChild(x);
+          wrap.appendChild(row);
+        });
+        text.appendChild(wrap);
+      });
+      if (p.show_todo && c.todo.length) {
+        var tw = el("div", "cal-day");
+        tw.appendChild(el("div", "cal-dh", "To do"));
+        c.todo.forEach(function (t) {
+          var row = el("div", "cal-it task");
+          row.appendChild(el("span", "cal-t", t.deadline ? new Date(t.deadline.slice(0, 10) + "T12:00:00")
+            .toLocaleDateString([], { day: "numeric", month: "short" }) : ""));
+          var dotEl = el("span", "cal-dot task");
+          if (t.color) dotEl.style.borderColor = t.color;
+          row.appendChild(dotEl);
+          row.appendChild(el("span", "cal-x", t.title));
+          tw.appendChild(row);
+        });
+        text.appendChild(tw);
+      }
+    }
+    var timer = setInterval(update, 30000);
+    return { root: root, update: update, stop: function () { clearInterval(timer); } };
+  }
+
+  function localNow() {
+    var d = new Date();
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
   // long summaries scroll slowly, pause at the end, and start over
   var scrollWait = new WeakMap();
   setInterval(function () {
     if (body.classList.contains("active")) return;
-    var boxes = panelsEl.querySelectorAll(".task .text"), now = Date.now();
+    var boxes = panelsEl.querySelectorAll(".task .text, .calendar .text"), now = Date.now();
     for (var i = 0; i < boxes.length; i++) {
       var b = boxes[i], max = b.scrollHeight - b.clientHeight;
       if (max <= 2) { b.scrollTop = 0; continue; }
@@ -834,9 +966,10 @@ JS = r"""
     }
   }, 50);
 
-  function setScreen(sc, fontFamily, tk) {
+  function setScreen(sc, fontFamily, tk, cals) {
     screen = sc || DEFAULT;
     tasks = tk || {};
+    calendars = cals || {};
     applyScreen(fontFamily);
   }
 
@@ -850,13 +983,13 @@ JS = r"""
       partial = ev.partial || "";
       if (frames === null) frames = (ev.frames || []).join(" ");
       else if ((ev.frames || []).join(" ") !== frames) { location.reload(); return; }
-      setScreen(ev.screen, ev.font_family, ev.tasks);
+      setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars);
       renderTurns();
       setState(ev.connected ? ev.state : "offline");
     } else if (ev.type === "screen") {
       // a website from a new origin needs a new CSP: load the page again (it is served with the new one)
       if (frames !== null && (ev.frames || []).join(" ") !== frames) { location.reload(); return; }
-      setScreen(ev.screen, ev.font_family, ev.tasks);
+      setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars);
     } else if (ev.type === "name") {
       nameEl.textContent = ev.name || "telerouter";
       assistant = ev.assistant || "Assistant";
