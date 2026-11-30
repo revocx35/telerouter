@@ -158,9 +158,6 @@ class CalendarError(Exception):
     pass
 
 
-MONTH_DAYS = 42              # the month grid: 6 weeks from this week's Monday (always looks ahead, like a wall calendar)
-
-
 def cal_key(p) -> str:
     if p.view == "month":
         return f"{p.mcp_server}|month"
@@ -171,13 +168,13 @@ def month_start(today: date) -> date:
     return today - timedelta(days=today.weekday())
 
 
-def main_month(first: date) -> str:
-    """The month most of the grid's days belong to (its title; other months' days are dimmed)."""
-    counts: dict[str, int] = {}
-    for i in range(MONTH_DAYS):
-        m = (first + timedelta(days=i)).isoformat()[:7]
-        counts[m] = counts.get(m, 0) + 1
-    return max(counts, key=lambda m: (counts[m], -int(m.replace("-", ""))))
+def month_range(today: date) -> tuple[date, date, str]:
+    """The month grid: from this week's Monday to the last day of the month this week ends in (no weeks of the next
+    month: the owner's portrait screen got too crowded with six rows). Returns (first, last, "YYYY-MM")."""
+    first = month_start(today)
+    sunday = first + timedelta(days=6)
+    nxt = (sunday.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return first, nxt - timedelta(days=1), sunday.isoformat()[:7]
 
 
 def _cal_cache(engine: "Engine") -> dict:
@@ -304,7 +301,8 @@ async def fetch_calendar(engine: "Engine", server_id: str, days: int, todo: bool
     today = _day(ctx.get("today")) or date.today()
     first = today
     if view == "month":
-        first, days, todo = month_start(today), MONTH_DAYS, False
+        first, end, month = month_range(today)
+        days, todo = (end - first).days + 1, False
     agenda = await _call(engine, up, "get_agenda",
                          {"start": first.isoformat(), "end": (first + timedelta(days=days - 1)).isoformat()})
     colors = {}
@@ -318,7 +316,7 @@ async def fetch_calendar(engine: "Engine", server_id: str, days: int, todo: bool
                       open_tasks if isinstance(open_tasks, list) else [], first)
     out["server"] = srv.name[:64]
     if view == "month":
-        out["month"] = main_month(first)
+        out["month"] = month
     return out
 
 

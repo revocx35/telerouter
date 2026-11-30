@@ -595,11 +595,12 @@ body.active #home { opacity:0; }
 .mon-dow { flex:none; display:grid; grid-template-columns:repeat(7, 1fr); border-bottom:1px solid #2e2c29; }
 .mon-dow div { padding:.55em .8em; font-size:.85em; font-weight:700; color:#8f897f; text-transform:uppercase;
   letter-spacing:.08em; }
-.mon-grid { flex:1; display:grid; grid-template-columns:repeat(7, 1fr); grid-template-rows:repeat(6, 1fr); min-height:0; }
+.mon-grid { flex:1; display:grid; grid-template-columns:repeat(7, 1fr); grid-auto-rows:1fr; min-height:0; }
+.mon-day.blank { background:transparent; }
 .mon-day { border-right:1px solid #2e2c29; border-bottom:1px solid #2e2c29; padding:.3em .3em .15em; min-height:0;
   min-width:0; overflow:hidden; display:flex; flex-direction:column; gap:.15em; background:#1c1b19; }
 .mon-day:nth-child(7n) { border-right:0; }
-.mon-day:nth-last-child(-n+7) { border-bottom:0; }
+.mon-day.lastrow { border-bottom:0; }
 .mon-day.wk { background:#191816; }
 .mon-day.out { background:#141311; }
 .mon-day.out .mon-n { color:#8f897f; font-weight:500; }
@@ -1039,10 +1040,12 @@ JS = r"""
       var grid = el("div", "mon-grid");
       wrap.appendChild(grid);
       if (c.error) wrap.appendChild(el("div", "cal-err", c.error));
-      var mon = c.month || today.slice(0, 7), cells = [];
-      c.days.slice(0, 42).forEach(function (d, i) {
+      var mon = c.month || today.slice(0, 7), cells = [], days = c.days.slice(0, 42);
+      var rows = Math.max(1, Math.ceil(days.length / 7)), lastRow = (rows - 1) * 7;
+      grid.style.gridTemplateRows = "repeat(" + rows + ", 1fr)";
+      days.forEach(function (d, i) {
         var cell = el("div", "mon-day" + (d.date.slice(0, 7) !== mon && d.date !== today ? " out" : "") + (d.date === today ? " today" : "") +
-                              (i % 7 >= 5 ? " wk" : ""));
+                              (i % 7 >= 5 ? " wk" : "") + (i >= lastRow ? " lastrow" : ""));
         cell.appendChild(el("span", "mon-n", String(Number(d.date.slice(8, 10)))));
         var items = el("div", "mon-items");
         d.items.forEach(function (it) {
@@ -1052,6 +1055,7 @@ JS = r"""
         grid.appendChild(cell);
         cells.push([items, d.items.length]);
       });
+      for (var b = days.length; b < rows * 7; b++) grid.appendChild(el("div", "mon-day blank lastrow"));   // after the month's end
       if (c.status === "loading") wrap.appendChild(el("div", "note", "Loading the calendar…"));
       cells.forEach(function (x) { fit(x[0], x[1]); });
     }

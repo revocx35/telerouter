@@ -317,7 +317,7 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   accept the kind in `clean_screen` + `clean_calendars` (a 0.14 client silently drops unknown section kinds: update the
   kiosk client to 0.15). Tests: `tests/test_screen_calendar.py` (fake Calendula behind the real gateway).
   The month layout (0.31) starts at this week's Monday on purpose (the owner's Calendula screenshot): don't "fix" it
-  to the 1st of the month. Its "+N more" fit must reserve the line before measuring, or the line is clipped.
+  to the 1st of the month. It ends at that month's last day (0.31.1, owner: next month's days made it too crowded). Its "+N more" fit must reserve the line before measuring, or the line is clipped.
 - **RTSP cameras (0.24, `camera.py`)**: ffmpeg's stderr and its "Impossible to open '<url>'" line contain the camera
   password: never log stderr, only `_why(redact(...))`. Never put the URL with credentials on ffmpeg's command line:
   it goes through the 0600 ffconcat file (`-f concat -safe 0 -protocol_whitelist file,rtsp,...`). Checked with real
@@ -408,11 +408,14 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.31.0, 2026-11-30)
+## Status (v0.31.1, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.31.1 (2026-11-30, owner: "remove the days from the next month its too crowded"): the month grid ends at the
+month's end (5 or fewer rows), client 0.16.1.
 
 0.31.0 (2026-11-30, owner sent a screenshot of Calendula's month view: "i want this look"): calendar section layout
 **Month**, client 0.16 (ARCHITECTURE §3.3). Checked in Chromium at 1920x1080 against the screenshot.

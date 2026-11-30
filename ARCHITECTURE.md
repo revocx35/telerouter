@@ -245,9 +245,10 @@ on each day, events begun earlier marked `continued`, a placed task not repeated
 server is not connected); saving a screen or a display connecting refreshes that screen at once. A screen is pushed
 only when its agenda changed; a failed read keeps the last agenda as `stale` with the error. The client
 (`clean_calendars`) re-checks every field before the page sees it; the page renders with `textContent` only and dims
-items whose end is before the device's local time. `view: month` (0.31, client 0.16) reads 42 days from this week's
-Monday (`month_start`; a rolling wall calendar, not the calendar month), sends `month` = the month most of those days
-belong to (`main_month`: the title; other months' days are dimmed) and leaves out the To do list; the page draws
+items whose end is before the device's local time. `view: month` (0.31, client 0.16) reads from this week's Monday
+(`month_start`; a rolling wall calendar) to the end of the month that week ends in (`month_range`, 0.31.1: no weeks of
+the next month), sends `month` = that month (the title; earlier days of this week are dimmed, the last row is padded
+with blank cells) and leaves out the To do list; the page draws
 Calendula's dark month view with fixed Calendula colours and fits each day's items after layout ("+N more").
 
 On the client, `Display.set_screen` keeps the VNC credentials in the process (`_vnc_cfg`) and gives the page only

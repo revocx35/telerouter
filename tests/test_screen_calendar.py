@@ -197,15 +197,18 @@ def test_screens_api_checks_the_calendar_server(settings):
 async def test_month_view_reads_six_weeks_from_the_monday_before_the_first():
     e, up = await _engine()
     v = await screens.fetch_calendar(e, "cal", 3, True, "month")
-    assert up.calls[1] == ("get_agenda", {"start": "2026-11-30", "end": "2027-01-10"})   # from this week's Monday
+    assert up.calls[1] == ("get_agenda", {"start": "2026-11-30", "end": "2026-12-31"})   # this week's Monday .. month end
     assert v["month"] == "2026-12"
     assert "list_tasks" not in [n for n, _ in up.calls]                   # no To do list under a month grid
     days = {d["date"]: d["items"] for d in v["days"]}
-    assert len(days) == 42 and v["today"] == "2026-12-01"
+    assert len(days) == 32 and v["today"] == "2026-12-01"
     assert [i["title"] for i in days["2026-11-30"]] == ["Trip"]             # began before today: shown on its days
     assert [i["title"] for i in days["2026-12-20"]] == ["Too late"]
+    assert "2027-01-01" not in days                                        # no days of the next month
     assert screens.month_start(date(2026, 3, 1)) == date(2026, 2, 23)      # a Sunday: that week's Monday
-    assert screens.main_month(date(2026, 12, 14)) == "2027-01"               # 18 December days, 24 in January
+    assert screens.month_range(date(2026, 12, 20)) == (date(2026, 12, 14), date(2026, 12, 31), "2026-12")
+    # the week of Dec 28 ends in January: that week (Dec 28-31 kept) through January
+    assert screens.month_range(date(2026, 12, 29)) == (date(2026, 12, 28), date(2027, 1, 31), "2027-01")
     p = ScreenPanel(kind="calendar", mcp_server="cal", view="month", days=3)
     assert screens.cal_key(p) == screens.cal_key(ScreenPanel(kind="calendar", mcp_server="cal", view="month", days=9))
     await e.gateway.close()
