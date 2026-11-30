@@ -376,17 +376,35 @@ assignments with due dates and the student's submission state (turned in, late, 
 (instructions, materials, attached work), announcements, course materials and teachers. Read-only: nothing is turned in
 or changed.
 
-1. Classroom has no app passwords: it uses the same **Google OAuth client** as Gmail's Google sign-in (set it up on
-   the Gmail card, steps above) and the same redirect URI. In that Google Cloud project also enable the
-   *Google Classroom API*.
-2. **Connect with Google sign-in** on the Classroom card and sign in with the school account. *Rename* gives it a name
-   the agents can use ("school").
-3. **Who may read it**: *Tokens → Edit → Classroom* has one box per account. A connected agent sees the tools after it
-   reconnects.
+There are two ways to connect; both give the same tools and boxes.
 
-School accounts are run by the school's Google Workspace admin, who decides whether third-party apps may use Classroom;
+* **Built-in browser (simplest, no Google Cloud project)**: telerouter runs its own Chromium (the optional
+  `telerouter-browser` container) and shows its screen on the Classroom card. Sign in to Google there once with the
+  school account (the password, 2-step codes and the school's own sign-in page all work; tap the picture to click, type
+  in the box under it), wait until Classroom shows your classes and press *Done: connect*. Agents then read the
+  Classroom website through that browser and get each page as text + links (`classroom_open_page` follows a link).
+  Turn the container on once:
+
+  ```bash
+  mkdir -p browser-data/shared && sudo chown -R 1000:1000 browser-data
+  echo COMPOSE_PROFILES=browser >> .env        # TZ=Europe/... too, so Classroom shows due dates in your time
+  docker compose up -d                         # needs browser/seccomp-chromium.json next to docker-compose.yml
+  ```
+
+  It holds one Google sign-in (one browser account). It uses about 0.5-1 GB of RAM. While you use its screen, agents
+  wait (about a minute and a half after your last action). *Remove* signs the browser out of Google.
+* **Google sign-in** (API, structured answers with exact due times and grades): uses the same **Google OAuth client**
+  as Gmail's Google sign-in (set it up on the Gmail card, steps above) and the same redirect URI; in that Google Cloud
+  project also enable the *Google Classroom API*. Then *Connect with Google sign-in* on the Classroom card.
+
+*Rename* gives an account a name the agents can use ("school"). **Who may read it**: *Tokens → Edit → Classroom* has
+one box per account. A connected agent sees the tools after it reconnects.
+
+With Google sign-in, school accounts are run by the school's Google Workspace admin, who decides whether third-party apps may use Classroom;
 students marked as under 18 can't sign in to an app the admin hasn't trusted (the admin adds the OAuth client ID under
-*Security → API controls → App access control*). Due times are shown in UTC and in the quiet-hours time zone.
+*Security → API controls → App access control*); the built-in browser does not need this, it signs in like any
+browser. Due times are shown in UTC and in the quiet-hours time zone (Google sign-in) or as Classroom shows them in the
+browser's `TZ` (built-in browser).
 
 ## Sessions API (let other apps run agent tasks)
 

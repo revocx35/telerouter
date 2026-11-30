@@ -1,0 +1,347 @@
+"""The built-in Google browser (0.28): a headful Chromium in the telerouter-browser container (browser/), driven over
+the Chrome DevTools Protocol through that container's token-protected relay.
+
+The owner signs in to Google on its live screen in telerouter's web UI (screenshots + clicks/keys/text sent with CDP),
+then classroom.py reads classroom.google.com pages with it for agents (accounts of kind "browser"): no Google Cloud
+project or OAuth client needed. One tab does both, so a read waits while the owner uses the screen.
+
+What the owner types (passwords, codes) only passes through to `Input.insertText`; it is never logged or stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import itertools
+import json
+import logging
+import os
+import re
+import time
+from typing import Any
+
+log = logging.getLogger("telerouter.browser")
+
+DEFAULT_URL = "ws://127.0.0.1:9230/cdp"
+DEFAULT_TOKEN_FILE = "/browser/token"
+MAX_MSG = 64 * 1024 * 1024
+SCREEN_IDLE = 90             # seconds after the owner's last screen action before agents may read again
+SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fclassroom.google.com%2Fu%2F0%2Fh"
+PLACES = {"signin": SIGNIN_URL, "classroom": "https://classroom.google.com/u/0/h",
+          "account": "https://myaccount.google.com/"}
+KEYS = {  # name -> (key, code, windowsVirtualKeyCode, text)
+    "Enter": ("Enter", "Enter", 13, "\r"), "Tab": ("Tab", "Tab", 9, ""), "Backspace": ("Backspace", "Backspace", 8, ""),
+    "Escape": ("Escape", "Escape", 27, ""), "Delete": ("Delete", "Delete", 46, ""),
+    "ArrowUp": ("ArrowUp", "ArrowUp", 38, ""), "ArrowDown": ("ArrowDown", "ArrowDown", 40, ""),
+    "ArrowLeft": ("ArrowLeft", "ArrowLeft", 37, ""), "ArrowRight": ("ArrowRight", "ArrowRight", 39, ""),
+    "Space": (" ", "Space", 32, " "),
+}
+
+# Reads the page as text + links (what the agents get); runs in the page, returns a JSON-able value.
+EXTRACT = r"""(() => {
+  const root = document.querySelector('[role=main]') || document.body;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const seen = new Set();
+  const links = [];
+  for (const a of root.querySelectorAll('a[href]')) {
+    const href = a.href;
+    if (!/^https:\/\//.test(href) || seen.has(href)) continue;
+    seen.add(href);
+    links.push({text: clean(a.innerText || a.getAttribute('aria-label')).slice(0, 300), href: href.slice(0, 600)});
+    if (links.length >= 400) break;
+  }
+  const labels = [...document.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label') || '');
+  const acct = labels.find(s => /Google Account/i.test(s) && /@/.test(s)) || '';
+  return {url: location.href, title: document.title, text: (root.innerText || '').slice(0, 60000), links, account: acct};
+})()"""
+
+# Opens the collapsed groups of Classroom's to-do pages ("This week", "Later", ...) so their items are in the text.
+EXPAND = r"""(() => {
+  let n = 0;
+  for (const b of document.querySelectorAll('[role=main] [aria-expanded="false"]')) {
+    if (n >= 20) break;
+    try { b.click(); n++; } catch (e) {}
+  }
+  return n;
+})()"""
+
+
+class BrowserError(Exception):
+    """A readable reason; never contains the relay token or typed text."""
+
+
+class Cdp:
+    """A minimal CDP client over one WebSocket (browser target, flat sessions)."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self._ids = itertools.count(1)
+        self._wait: dict[int, asyncio.Future] = {}
+        self.events: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._reader = asyncio.create_task(self._read())
+
+    @property
+    def closed(self) -> bool:
+        return self._reader.done()
+
+    async def _read(self) -> None:
+        try:
+            async for raw in self.ws:
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                mid = msg.get("id")
+                if mid is not None:
+                    fut = self._wait.pop(mid, None)
+                    if fut and not fut.done():
+                        fut.set_result(msg)
+                elif not self.events.full():
+                    self.events.put_nowait(msg)
+        except Exception:
+            pass
+        finally:
+            for fut in self._wait.values():
+                if not fut.done():
+                    fut.set_exception(BrowserError("the browser connection closed"))
+            self._wait.clear()
+
+    async def call(self, method: str, params: dict | None = None, session: str | None = None,
+                   timeout: float = 30) -> dict:
+        if self.closed:
+            raise BrowserError("the browser connection closed")
+        mid = next(self._ids)
+        fut = asyncio.get_running_loop().create_future()
+        self._wait[mid] = fut
+        msg: dict[str, Any] = {"id": mid, "method": method, "params": params or {}}
+        if session:
+            msg["sessionId"] = session
+        try:
+            await self.ws.send(json.dumps(msg))
+            res = await asyncio.wait_for(fut, timeout)
+        except TimeoutError as e:
+            raise BrowserError(f"the browser did not answer ({method})") from e
+        finally:
+            self._wait.pop(mid, None)
+        if "error" in res:
+            raise BrowserError(f"browser: {str(res['error'].get('message', 'error'))[:200]}")
+        return res.get("result") or {}
+
+    async def close(self) -> None:
+        self._reader.cancel()
+        try:
+            await self.ws.close()
+        except Exception:
+            pass
+
+
+class GoogleBrowser:
+    def __init__(self, url: str = "", token_file: str = "", connector=None, clock=time.monotonic):
+        self.url = url or os.environ.get("TELEROUTER_BROWSER_URL", DEFAULT_URL)
+        self.token_file = token_file or os.environ.get("TELEROUTER_BROWSER_TOKEN_FILE", DEFAULT_TOKEN_FILE)
+        self.connector = connector                     # tests: async (url, headers) -> websocket-like
+        self.clock = clock
+        self.cdp: Cdp | None = None
+        self.session = ""                              # flat session id of the one tab
+        self.lock = asyncio.Lock()
+        self.screen_used = -1e9
+        self._shot: tuple[float, bytes] = (-1e9, b"")
+        self.poll = 0.5                                # seconds between "has the page settled?" checks (tests: 0)
+
+    # -- connection -----------------------------------------------------------------------------------------
+    def configured(self) -> bool:
+        return os.path.isfile(self.token_file)
+
+    def _token(self) -> str:
+        try:
+            with open(self.token_file, encoding="ascii") as f:
+                tok = f.read().strip()
+        except OSError as e:
+            raise BrowserError("the built-in browser is not set up (start the telerouter-browser container: "
+                               "COMPOSE_PROFILES=browser, see the README)") from e
+        if not re.fullmatch(r"[0-9a-f]{32,128}", tok):
+            raise BrowserError("the browser's relay token file is invalid")
+        return tok
+
+    async def _connect(self) -> Cdp:
+        if self.cdp and not self.cdp.closed:
+            return self.cdp
+        headers = {"Authorization": f"Bearer {self._token()}"}
+        try:
+            if self.connector:
+                ws = await self.connector(self.url, headers)
+            else:
+                from websockets.asyncio.client import connect
+                ws = await connect(self.url, additional_headers=headers, max_size=MAX_MSG, open_timeout=10,
+                                   ping_interval=30)
+        except BrowserError:
+            raise
+        except Exception as e:
+            raise BrowserError(f"cannot reach the built-in browser ({type(e).__name__}); is the telerouter-browser "
+                               "container running?") from e
+        self.cdp = Cdp(ws)
+        self.session = ""
+        return self.cdp
+
+    async def _tab(self) -> tuple[Cdp, str]:
+        cdp = await self._connect()
+        if self.session:
+            return cdp, self.session
+        targets = (await cdp.call("Target.getTargets")).get("targetInfos") or []
+        page = next((t for t in targets if t.get("type") == "page"), None)
+        tid = page["targetId"] if page else (await cdp.call("Target.createTarget", {"url": "about:blank"}))["targetId"]
+        self.session = (await cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True}))["sessionId"]
+        for m in ("Page.enable", "Runtime.enable"):
+            await cdp.call(m, session=self.session)
+        return cdp, self.session
+
+    async def _do(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
+        for attempt in (0, 1):
+            cdp, sid = await self._tab()
+            try:
+                return await cdp.call(method, params, sid, timeout)
+            except BrowserError as e:
+                if attempt or not ("closed" in str(e) or "session" in str(e).lower() or "target" in str(e).lower()):
+                    raise
+                self.session = ""                        # the tab or the connection went away: once more, fresh
+                if cdp.closed:
+                    self.cdp = None
+        raise BrowserError("browser unavailable")
+
+    async def eval(self, expr: str, timeout: float = 20) -> Any:
+        res = await self._do("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True},
+                             timeout)
+        if res.get("exceptionDetails"):
+            raise BrowserError("the page refused the script")
+        return (res.get("result") or {}).get("value")
+
+    # -- the owner's live screen -----------------------------------------------------------------------------
+    async def screenshot(self) -> bytes:
+        now = self.clock()
+        self.screen_used = now                         # the owner is looking at it: agents wait
+        if now - self._shot[0] < 0.25:
+            return self._shot[1]
+        async with self.lock:
+            res = await self._do("Page.captureScreenshot", {"format": "jpeg", "quality": 70}, 15)
+        data = base64.b64decode(res.get("data", ""))
+        self._shot = (self.clock(), data)
+        return data
+
+    async def state(self) -> dict:
+        async with self.lock:
+            v = await self.eval("({url: location.href, title: document.title})", 10)
+        url = str((v or {}).get("url", ""))
+        return {"url": url[:500], "title": str((v or {}).get("title", ""))[:200]}
+
+    async def _viewport(self) -> tuple[float, float]:
+        m = await self._do("Page.getLayoutMetrics")
+        vp = m.get("cssVisualViewport") or m.get("layoutViewport") or {}
+        return float(vp.get("clientWidth") or 1280), float(vp.get("clientHeight") or 800)
+
+    async def act(self, kind: str, **a) -> None:
+        """One input from the owner's screen. Coordinates are fractions (0-1) of the picture."""
+        self.screen_used = self.clock()
+        async with self.lock:
+            if kind in ("click", "scroll"):
+                w, h = await self._viewport()
+                x, y = _frac(a.get("x")) * w, _frac(a.get("y")) * h
+                if kind == "click":
+                    await self._do("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+                    for t in ("mousePressed", "mouseReleased"):
+                        await self._do("Input.dispatchMouseEvent", {"type": t, "x": x, "y": y, "button": "left",
+                                                                    "clickCount": 1})
+                else:
+                    dy = max(-3000.0, min(3000.0, float(a.get("dy") or 0)))
+                    await self._do("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y,
+                                                                "deltaX": 0, "deltaY": dy})
+            elif kind == "text":
+                text = a.get("text")
+                if not isinstance(text, str) or not text or len(text) > 2000 or "\x00" in text:
+                    raise BrowserError("text: 1-2000 characters")
+                await self._do("Input.insertText", {"text": text})
+            elif kind == "key":
+                k = KEYS.get(str(a.get("key")))
+                if not k:
+                    raise BrowserError("unknown key")
+                down = {"type": "keyDown" if k[3] else "rawKeyDown", "key": k[0], "code": k[1],
+                        "windowsVirtualKeyCode": k[2], "nativeVirtualKeyCode": k[2]}
+                if k[3]:
+                    down["text"] = k[3]
+                await self._do("Input.dispatchKeyEvent", down)
+                await self._do("Input.dispatchKeyEvent", {"type": "keyUp", "key": k[0], "code": k[1],
+                                                          "windowsVirtualKeyCode": k[2]})
+            elif kind == "go":
+                where = str(a.get("place"))
+                if where == "back":
+                    await self.eval("history.back()", 10)
+                elif where == "reload":
+                    await self._do("Page.reload")
+                elif where in PLACES:
+                    await self._do("Page.navigate", {"url": PLACES[where]})
+                else:
+                    raise BrowserError("unknown place")
+            else:
+                raise BrowserError("unknown action")
+        self._shot = (-1e9, b"")
+
+    async def sign_out(self) -> None:
+        """Forgets every cookie (and so the Google sign-in) of the browser."""
+        async with self.lock:
+            await self._do("Network.clearBrowserCookies")
+            await self._do("Page.navigate", {"url": "about:blank"})
+
+    # -- reading pages for agents ----------------------------------------------------------------------------
+    async def read(self, url: str, expand: bool = False, max_wait: float = 20) -> dict:
+        if not re.match(r"^https://classroom\.google\.com/[A-Za-z0-9/_\-.=?&%]*$", url) or len(url) > 500:
+            raise BrowserError("only classroom.google.com pages can be read")
+        if self.clock() - self.screen_used < SCREEN_IDLE:
+            raise BrowserError("the owner is using the browser's screen right now; try again in a minute or two")
+        async with self.lock:
+            await self._do("Page.navigate", {"url": url}, 30)
+            await self._settle(max_wait)
+            if expand and await self.eval(EXPAND, 10):
+                await asyncio.sleep(self.poll)
+                await self._settle(8)
+            page = await self.eval(EXTRACT, 20) or {}
+        host = re.match(r"^https://([^/]+)", str(page.get("url", "")))
+        if not host or host[1] != "classroom.google.com":
+            raise BrowserError("the built-in browser is not signed in to Google Classroom; the owner must sign in "
+                               "again under MCP access → Google Classroom (built-in browser)")
+        return page
+
+    async def _settle(self, max_wait: float) -> None:
+        """Waits until the page has loaded and its text stopped changing (Classroom renders after the load)."""
+        deadline = self.clock() + max_wait
+        last, same = -1, 0
+        await asyncio.sleep(self.poll)
+        while self.clock() < deadline:
+            try:
+                v = await self.eval("document.readyState + '|' + (document.body ? document.body.innerText.length : 0)"
+                                    , 5)
+            except BrowserError:
+                v = "loading|0"
+            ready, _, n = str(v).partition("|")
+            n = int(n) if n.isdigit() else 0
+            if ready == "complete" and n == last and n > 0:
+                same += 1
+                if same >= 3:
+                    return
+            else:
+                same = 0
+            last = n
+            await asyncio.sleep(self.poll)
+
+
+def _frac(v: Any) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError) as e:
+        raise BrowserError("invalid position") from e
+    if not 0 <= f <= 1:
+        raise BrowserError("invalid position")
+    return f
+
+
+def account_email(label: str) -> str:
+    m = re.search(r"\(?([^\s()<>]+@[^\s()<>]+\.[A-Za-z]{2,})\)?", label or "")
+    return m.group(1).lower() if m else ""

@@ -875,10 +875,14 @@ class GmailAccount(BaseModel):
 
 class ClassroomAccount(BaseModel):
     """A Google Classroom account (usually a student's school account), connected with Google's OAuth consent using
-    the same Google OAuth client as Gmail's sign-in; read-only. The refresh token is write-only (SECRET_FIELDS)."""
+    the same Google OAuth client as Gmail's sign-in, or through the built-in browser; read-only. The refresh token is
+    write-only (SECRET_FIELDS)."""
     id: str = Field(default_factory=new_id)
     email: str
     name: str = ""                    # optional label ("school"), told to agents
+    # "oauth" = Google sign-in with the owner's OAuth client (Classroom REST API); "browser" = the built-in Chromium
+    # (browser.py, telerouter-browser container) the owner signed in to: pages read as text, no Google Cloud project
+    kind: Literal["oauth", "browser"] = "oauth"
     scopes: list[str] = Field(default_factory=list)      # what Google granted
     refresh_token: str = ""
     added: float = Field(default_factory=time.time)

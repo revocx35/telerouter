@@ -26,7 +26,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from .. import browser as browsermod
 from .. import gmail as gmailmod
+from ..browser import BrowserError
 from .. import screens as screensmod
 from .. import security
 from .. import sso as ssomod
@@ -1908,6 +1910,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         g = cfg.gmail
         redirect = gmail_redirect(request)
         return {"client_ready": bool(g.client_id and g.client_secret), "effective_redirect_uri": redirect,
+                "browser_ready": engine.browser.configured(),
                 "paste": gmailmod.is_loopback(redirect),
                 "accounts": [engine.classroom.info(a) for a in cfg.classroom.accounts],
                 "tokens": [{"id": t.id, "name": t.name, "agent": bool(t.agent_id), "classroom": t.classroom}
@@ -1947,6 +1950,49 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         classroom_account(aid)
         acc = await engine.classroom.remove(aid)
         return {"ok": True, "email": acc.email}
+
+    # The built-in Google browser (browser.py): its live screen for the owner's sign-in. Admin-only like every /api/
+    # route (session + CSRF on the POSTs). What is typed is passed to the page and never logged.
+    def browser_err(e: Exception) -> HTTPException:
+        return HTTPException(503, str(e))
+
+    @app.get("/api/browser")
+    async def browser_get():
+        b = engine.browser
+        if not b.configured():
+            return {"available": False, "reason": "the telerouter-browser container is not set up"}
+        try:
+            st = await b.state()
+        except BrowserError as e:
+            return {"available": False, "reason": str(e)}
+        return {"available": True, **st, "keys": list(browsermod.KEYS), "places": list(browsermod.PLACES)}
+
+    @app.get("/api/browser/screen")
+    async def browser_screen():
+        try:
+            data = await engine.browser.screenshot()
+        except BrowserError as e:
+            raise browser_err(e) from e
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/browser/input")
+    async def browser_input(payload: dict):
+        kind = str(payload.get("type") or "")
+        args = {k: payload[k] for k in ("x", "y", "dy", "text", "key", "place") if k in payload}
+        try:
+            await engine.browser.act(kind, **args)
+        except BrowserError as e:
+            raise HTTPException(422 if "unknown" in str(e) or "invalid" in str(e) or "text:" in str(e) else 503,
+                                str(e)) from e
+        return {"ok": True}
+
+    @app.post("/api/classroom/browser-connect")
+    async def classroom_browser_connect():
+        try:
+            acc = await engine.classroom.connect_browser()
+        except gmailmod.GmailError as e:
+            raise HTTPException(422, str(e)) from e
+        return engine.classroom.info(acc)
 
     @app.post("/api/classroom/accounts/{aid}/check")
     async def classroom_check(aid: str):

@@ -1833,7 +1833,57 @@ function classroomFields(cd, t) {
     el("div", { class: "row" }, cd.accounts.map(a => chk(`cr_${a.id}`, mine.includes(a.id), a.name ? `${a.name} (${a.email})` : a.email))));
 }
 
+// The built-in Google browser's live screen (telerouter-browser container): a picture refreshed a few times a second;
+// clicks, wheel and keys go back as CDP input. Used to sign in to Google for Classroom (no OAuth client needed).
+function browserScreen(onDone) {
+  const img = el("img", { class: "browser-screen", alt: "browser screen", tabindex: "0", draggable: "false" });
+  const where = el("div", { class: "hint browser-url" }, "starting…");
+  let busy = false, stopped = false;
+  const refresh = () => { if (!stopped && document.body.contains(img)) img.src = `/api/browser/screen?t=${Date.now()}`; };
+  img.addEventListener("load", () => setTimeout(refresh, 400));
+  img.addEventListener("error", () => { where.textContent = "The browser does not answer (is the telerouter-browser container running?)"; setTimeout(refresh, 3000); });
+  const send = async (body, quiet) => {
+    if (busy && quiet) return;
+    busy = true;
+    try { await api("POST", "/api/browser/input", body); } catch (e) { toast(e.message, true); } finally { busy = false; }
+    setTimeout(state, 800);
+  };
+  const state = async () => { try { const s = await api("GET", "/api/browser"); where.textContent = s.available ? s.url : s.reason; } catch { /* shown by the picture */ } };
+  const pos = e => { const r = img.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; };
+  img.addEventListener("click", e => { img.focus(); send({ type: "click", ...pos(e) }); });
+  img.addEventListener("wheel", e => { e.preventDefault(); send({ type: "scroll", ...pos(e), dy: e.deltaY }, true); }, { passive: false });
+  const SPECIAL = { Enter: 1, Tab: 1, Backspace: 1, Escape: 1, Delete: 1, ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1 };
+  img.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (SPECIAL[e.key]) { e.preventDefault(); send({ type: "key", key: e.key }); }
+    else if (e.key.length === 1) { e.preventDefault(); send({ type: "text", text: e.key }); }
+  });
+  const text = el("input", { type: "password", placeholder: "type here, then Send (password fields stay hidden)", autocomplete: "off" });
+  const show = el("label", { class: "chk" }, el("input", { type: "checkbox", onchange: e => { text.type = e.target.checked ? "text" : "password"; } }), "show");
+  const typeIt = () => { if (text.value) { send({ type: "text", text: text.value }); text.value = ""; } };
+  text.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); typeIt(); setTimeout(() => send({ type: "key", key: "Enter" }), 300); } });
+  const key = (k, label) => el("button", { class: "small", type: "button", onclick: () => send({ type: "key", key: k }) }, label || k);
+  const go = (p, label) => el("button", { class: "small", type: "button", onclick: () => send({ type: "go", place: p }) }, label);
+  const body = el("div", { class: "browser-box" },
+    el("div", { class: "row" }, go("signin", "Google sign-in"), go("classroom", "Classroom"), go("back", "← Back"), go("reload", "Reload")),
+    where, img,
+    el("div", { class: "row browser-type" }, text, show, el("button", { class: "small primary", type: "button", onclick: typeIt }, "Send"),
+      el("span", { class: "hint" }, "Enter in this box sends the text and Enter.")),
+    el("div", { class: "row" }, key("Enter"), key("Tab"), key("Backspace", "⌫"), key("Escape", "Esc"), key("ArrowUp", "↑"), key("ArrowDown", "↓")),
+    el("p", { class: "hint" }, "Click or tap the picture to click in the browser; on a computer you can also click it and type. Sign in with the school account (2-step codes too), wait until Classroom shows your classes, then press Done."));
+  const close = modal("Built-in browser", body, c => [el("button", { class: "primary", onclick: async ev => {
+    ev.target.disabled = true;
+    try { await onDone(); stopped = true; c(); } catch { ev.target.disabled = false; }
+  } }, "Done: connect")]);
+  state(); refresh();
+  return close;
+}
+
 function classroomCard(cd) {
+  const browserConnect = () => browserScreen(async () => {
+    const a = await act(() => api("POST", "/api/classroom/browser-connect"));
+    toast(`${a.email} connected`); route();
+  });
   const connect = async accountId => {
     if (APP) { toast("Google does not allow its sign-in inside apps: open telerouter in a browser to connect an account.", true); return; }
     const r = await act(() => api("POST", "/api/classroom/connect", { account_id: accountId || "" }));
@@ -1850,27 +1900,34 @@ function classroomCard(cd) {
   };
   const rows = cd.accounts.map(a => el("tr", {},
     el("td", {}, stateDot(a.connected ? "connected" : "error"), " ", el("b", {}, a.email), a.name ? el("div", { class: "hint" }, a.name) : null),
+    el("td", {}, a.kind === "browser" ? "built-in browser" : "Google sign-in"),
     el("td", {}, a.error ? el("span", { class: "err" }, a.error) : "connected"),
     el("td", {}, ago(a.last_used)),
     el("td", {}, el("div", { class: "row" },
       el("button", { class: "small", onclick: async () => { const r = await act(() => api("POST", `/api/classroom/accounts/${a.id}/check`)); toast(`${r.email}: works (${r.courses} active classes)`); } }, "Check"),
       el("button", { class: "small", onclick: async () => { const n = prompt("Name for this account (e.g. school), told to the agents:", a.name || ""); if (n !== null) { await act(() => api("PUT", `/api/classroom/accounts/${a.id}`, { name: n }), "Saved"); route(); } } }, "Rename"),
-      el("button", { class: "small", onclick: () => connect(a.id) }, "Reconnect"),
+      el("button", { class: "small", onclick: () => a.kind === "browser" ? browserConnect() : connect(a.id) }, a.kind === "browser" ? "Open browser" : "Reconnect"),
       el("button", { class: "small danger", onclick: async () => {
-        if (confirm(`Remove ${a.email}? telerouter forgets the sign-in and asks Google to revoke it; agents lose access.`)) { await act(() => api("DELETE", `/api/classroom/accounts/${a.id}`), "Removed"); route(); }
+        const what = a.kind === "browser" ? "the built-in browser signs out of Google" : "telerouter forgets the sign-in and asks Google to revoke it";
+        if (confirm(`Remove ${a.email}? ${what}; agents lose access.`)) { await act(() => api("DELETE", `/api/classroom/accounts/${a.id}`), "Removed"); route(); }
       } }, "Remove")))));
   return el("div", { class: "card" }, el("h2", {}, "Google Classroom"),
     el("p", { class: "hint" }, "Connect Classroom accounts (e.g. a school account); agents then read classes, assignments with due dates and whether they were turned in, announcements and materials through telerouter's classroom_* tools. Read-only. Which agent may read which account: Tokens → Edit → Classroom."),
     cd.accounts.length ? el("div", { class: "table-wrap" }, el("table", {},
-      el("tr", {}, ["Account", "Status", "Last used", ""].map(t => el("th", {}, t))), rows)) : el("p", { class: "muted" }, "No account connected yet."),
-    cd.client_ready
-      ? el("div", { class: "row gmail-connect" }, el("button", { class: "primary", onclick: () => connect("") }, "Connect with Google sign-in"))
-      : el("p", { class: "hint" }, "Classroom has no app passwords: it needs Google sign-in. Set up your Google OAuth client first (Gmail card above → \"Or connect with Google sign-in\"), then come back here."),
-    el("details", {}, el("summary", {}, "Setup notes"),
+      el("tr", {}, ["Account", "Connected with", "Status", "Last used", ""].map(t => el("th", {}, t))), rows)) : el("p", { class: "muted" }, "No account connected yet."),
+    el("div", { class: "row gmail-connect" },
+      cd.browser_ready ? el("button", { class: "primary", onclick: browserConnect }, "Sign in with the built-in browser")
+        : el("span", { class: "hint" }, "The built-in browser is not running: start the telerouter-browser container (COMPOSE_PROFILES=browser, see the README)."),
+      el("span", { class: "hint" }, "Simplest: sign in to Google once on telerouter's own browser, no Google Cloud project.")),
+    el("details", {}, el("summary", {}, "Or connect with Google sign-in (needs your own Google Cloud OAuth client)"),
+      cd.client_ready
+        ? el("div", { class: "row gmail-connect" }, el("button", { class: "primary", onclick: () => connect("") }, "Connect with Google sign-in"))
+        : el("p", { class: "hint" }, "Set up your Google OAuth client first (Gmail card above → \"Or connect with Google sign-in\"), then come back here."),
       el("ol", { class: "hint steps" },
         el("li", {}, "In the same Google Cloud project as the OAuth client, enable the Google Classroom API (APIs & Services → Library)."),
         el("li", {}, "OAuth consent screen → Data access: the Classroom scopes are added automatically when you sign in; Google shows an \"unverified app\" warning for your own app: continue."),
-        el("li", {}, "School accounts: the school's Google Workspace admin decides whether third-party apps may use Classroom. Students marked under 18 can't sign in to unconfigured apps; the admin must trust the OAuth client ID shown on the Gmail card."))),
+        el("li", {}, "School accounts: the school's Google Workspace admin decides whether third-party apps may use Classroom. Students marked under 18 can't sign in to unconfigured apps; the admin must trust the OAuth client ID shown on the Gmail card.")),
+      el("p", { class: "hint" }, "The built-in browser needs none of this: it reads the Classroom website like you do.")),
     APP ? el("p", { class: "hint" }, "Google sign-in needs a browser (Google blocks it inside apps).") : null);
 }
 

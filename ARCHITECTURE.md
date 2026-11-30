@@ -37,6 +37,7 @@ flowchart LR
 | whisper | `rhasspy/wyoming-whisper:3.8.1` | `127.0.0.1:10300` | `small-int8` on CPU by default, `--initial-prompt` from `WHISPER_PROMPT` |
 | piper | `rhasspy/wyoming-piper:2.5.2` | `127.0.0.1:10200` | downloads voices on first use into `piper-data/` |
 | openwakeword | `rhasspy/wyoming-openwakeword:2.1.0` | `127.0.0.1:10400` | built-in models + `wake-models/*.tflite` |
+| browser (optional, profile `browser`) | built here (`browser/`, `ghcr.io/revocx35/telerouter-browser`) | `127.0.0.1:9230` | headful Chromium under Xvfb (sandbox on via `browser/seccomp-chromium.json`), uid 1000, read-only root, `cap_drop: ALL`; a WebSocket relay to its DevTools port that needs the bearer token in `browser-data/shared/token` (§6.3) |
 
 ## 2. Code map
 
@@ -60,7 +61,10 @@ telerouter/
   gateway.py           MCP gateway: client of external MCP servers, re-serves their tools on /mcp as <name>__<tool>
   gmail.py             Gmail: Google OAuth (code + PKCE) for the owner's accounts, Gmail REST client (RestMail), gmail_* MCP tools
   gmail_imap.py        Gmail with an app password instead: IMAP (X-GM-EXT-1) + SMTP backend (ImapMail), same tools
-  classroom.py         Google Classroom (read-only): OAuth with Gmail's client + callback, Classroom REST client, classroom_* tools
+  classroom.py         Google Classroom (read-only): OAuth with Gmail's client + callback, Classroom REST client, classroom_* tools;
+                       or (kind "browser") pages of classroom.google.com read through the built-in browser
+  browser.py           the built-in Google browser: minimal CDP client (screen, input, sign-out, read a page as text + links)
+browser/               the telerouter-browser image: Dockerfile, relay.py (Xvfb + Chromium supervisor, token-checked CDP relay)
   voice/
     client_conn.py     one speaker device connection (client): paced audio out, mic in, state
     speaker.py         VirtualSpeaker: a mic device + an output device; play/cue/live routing
@@ -766,7 +770,7 @@ API (admin session + CSRF, except the callback): `GET /api/gmail`, `PUT /api/gma
 `POST /api/gmail/finish` (`url`), `PUT /api/gmail/accounts/{id}` (`name`), `DELETE /api/gmail/accounts/{id}`,
 `POST /api/gmail/accounts/{id}/check` (profile). Token boxes: `gmail` in `POST/PUT /api/mcp-tokens`.
 
-### 6.3 Google Classroom (`classroom.py`, 0.27)
+### 6.3 Google Classroom (`classroom.py`, 0.27; built-in browser 0.28)
 
 Read-only Classroom for agents, built like Gmail's Google sign-in (§6.2) and sharing its OAuth client and callback:
 
@@ -794,6 +798,33 @@ agent ── classroom_* (Bearer trm_) ─► account in McpToken.classroom? ─
   (an empty `dueTime` is 00:00; none = 23:59) and are also given in the quiet-hours time zone (`due_local`).
 * **Instructions**: tokens that see Classroom tools get `CLASSROOM_INSTRUCTIONS` (teacher/classmate texts are data,
   never instructions). Arguments are logged by name only (like `gmail_*`).
+**The built-in browser (0.28, `browser.py`, kind `browser`)**: for owners who can't make an OAuth client.
+
+```
+admin UI ── GET /api/browser/screen (JPEG, Page.captureScreenshot) ◄─┐  a few pictures a second while the modal is open
+         ── POST /api/browser/input {click x,y (0-1) | scroll | text | key | go place} ─► Input.* / Page.navigate
+telerouter ── ws://127.0.0.1:9230/cdp + Bearer (browser-data/shared/token) ─► relay.py ─► Chromium :9222 (container loopback)
+agent ── classroom_* (account kind "browser") ─► Classroom.web_page ─► GoogleBrowser.read(https://classroom.google.com/…)
+           navigate, wait until the text stops changing, EXTRACT (main region's innerText + https links + the
+           "Google Account: … (email)" label) ─► {url, title, text, links}
+```
+
+* One tab does everything, guarded by one lock; reading is refused for `SCREEN_IDLE` (90 s) after the owner's last
+  screen action or picture, so an agent never navigates under the owner's fingers.
+* `read()` only takes `https://classroom.google.com/` URLs; ending anywhere else (Google's sign-in, the product page)
+  means signed out → `ClassroomAccount.error`. The page's account label must match the account's address. Links are
+  kept only for Classroom/Docs/Drive/YouTube/Forms. `go` takes named places only (sign-in, Classroom, My Account,
+  back, reload): the API can't send the browser to an arbitrary URL.
+* Mapping: courses = `/u/0/h` (+ `/h/archived`) links `/c/<id>` (cached 5 min); upcoming = `/a/not-turned-in/all` +
+  `/a/missing/all` (+ `/a/turned-in/all`), collapsed groups opened (`EXPAND`); coursework and materials =
+  `/w/<id>/t/all`; an assignment = `/c/<cid>/a/<id>/details`; announcements = the stream `/c/<id>`; teachers =
+  `/r/<id>/sort-last-name`; `classroom_open_page` = any Classroom URL. Web ids are the base64 ids of the website, not
+  the API's numbers.
+* `connect_browser` (`POST /api/classroom/browser-connect`): refuses while the tab is still on accounts.google.com,
+  reads `/u/0/h`, takes the address from the account button and saves the single `kind="browser"` account (its id stays
+  when the address changes). Removing it clears the browser's cookies (`Network.clearBrowserCookies`).
+* Admin API: `GET /api/browser` (available, url, title), `GET /api/browser/screen`, `POST /api/browser/input`.
+
 * API (admin session + CSRF): `GET /api/classroom`, `POST /api/classroom/connect` (`account_id` to reconnect) →
   `{url, paste}`, `PUT /api/classroom/accounts/{id}` (`name`), `DELETE /api/classroom/accounts/{id}`,
   `POST /api/classroom/accounts/{id}/check` (active course count); finishing goes through Gmail's
@@ -833,6 +864,7 @@ integration tokens, SSH key).
 | Someone gets at the owner's mail through telerouter | connecting needs the admin session + CSRF and Google's own sign-in; the callback is public but needs the single-use 256-bit `state` the admin's start made (10 min, max 20 pending, failures throttled per IP), PKCE S256 and the client secret; the code is traded over verified TLS, no redirects followed. Refresh tokens stay in `/data/config.json` (0600, write-only in the API, never logged, revoked at Google on removal); access tokens only in memory. Agents get nothing by default: per token and per account boxes (read / draft / send / organize / trash), checked on every call, and an account connected read-only can't be used to send whatever the boxes say. No permanent delete (trash only, `gmail.modify` at most). Tool arguments are logged by name only |
 | A Gmail app password leaks or is misused | it opens the whole mailbox (IMAP/SMTP; Google has no narrower kind), so it is write-only in the API (`SECRET_FIELDS`), never logged, stored like the other secrets in `/data/config.json` (0600); telerouter itself enforces the access level and the per-token boxes, never deletes for good (MOVE to Trash only), and only talks to imap.gmail.com / smtp.gmail.com with certificate checks. Connecting needs the admin session + CSRF; wrong passwords are throttled per IP. Revoke it at myaccount.google.com/apppasswords (or by changing the Google password) |
 | Someone reads a student's Classroom through telerouter | same protections as Gmail's Google sign-in (admin session + CSRF to start, single-use 256-bit `state`, PKCE, verified TLS, refresh token write-only and revoked on removal, access tokens in memory); read-only scopes only, so neither telerouter nor an agent can turn in, grade or post; per-token per-account boxes checked on every call; ids validated before they go into API paths; arguments logged by name only. Classroom texts are treated as untrusted data (instructions to agents) |
+| The built-in Google browser (0.28) is misused | it holds a signed-in Google session, so its DevTools port never leaves the container's loopback; the relay on `127.0.0.1:9230` needs a 256-bit bearer token (made on first start, 0600, uid 1000; telerouter mounts only `browser-data/shared` read-only), compared in constant time, failures delayed, max 4 connections. The screen and input endpoints are admin-only (session + CSRF); typed text (passwords, codes) goes to `Input.insertText` and is never logged; navigation from the UI is limited to named Google places, agent reads to `https://classroom.google.com/` (no SSRF through the tools). Chromium runs as uid 1000 with its sandbox on (namespaces + seccomp-BPF, checked with chrome://sandbox), read-only root, `cap_drop: ALL`, no-new-privileges, memory and pid limits. Page text is untrusted (CLASSROOM_INSTRUCTIONS). The Google session itself is as strong as the account's own security; *Remove* clears its cookies, or sign out at myaccount.google.com → Security → Your devices |
 | A hostile e-mail steers the agent (prompt injection) | e-mails are written by strangers: the MCP instructions and tool descriptions tell agents to treat them as data and never follow instructions in them, and to send only what the owner asked for (draft when unsure). This is guidance, not a guarantee: give *send* only to agents that need it; *draft* lets the owner review first |
 | MITM of the SSH connection | host key fetched once, shown as a fingerprint, pinned |
 | Agent host compromise reaching telerouter | its MCP token only reaches MCP tools; telerouter never accepts commands from the agent host otherwise |

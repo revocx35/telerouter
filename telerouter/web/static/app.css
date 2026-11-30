@@ -213,3 +213,9 @@ input[type=number].n4 { width: 80px; flex: none; }
 .wake-order .wo-n { width: 1.6em; color: var(--muted, #888); }
 .wake-order li { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
 .wake-order .wo-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.browser-box { display: grid; gap: 8px; }
+.browser-screen { width: 100%; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; touch-action: manipulation; background: #fff; min-height: 120px; }
+.browser-screen:focus { outline: 2px solid var(--accent, #1a73e8); }
+.browser-url { overflow-wrap: anywhere; }
+.browser-type input[type=password], .browser-type input[type=text] { flex: 1 1 200px; min-width: 0; }
+.modal:has(.browser-box) { width: min(1100px, 100%); }

@@ -66,6 +66,9 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   from `McpToken.classroom` (account ids), never from `scopes`. Read-only on purpose: only `*.readonly` scopes (+
   `profile.emails`). It reuses Gmail's OAuth client and callback route: a new Google flow must keep `owns(state)`
   dispatching in `gmail_finish` / the callback, not register another redirect URI.
+- Classroom accounts of kind `browser` (0.28) go through `Classroom.web_page` → `GoogleBrowser.read`: keep every tool
+  working for both kinds (the browser kind answers with page text + links). Never widen `read()` beyond
+  classroom.google.com or let `go` take a URL; never log `/api/browser/input` payloads (they carry passwords).
 - When you change env vars, API or behaviour, update README.md, `.env.example`, `docker-compose.yml`,
   ARCHITECTURE.md and this file.
 - Commits end with the Co-Authored-By trailer; commit as the GitHub noreply identity.
@@ -74,7 +77,8 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 
 `telerouter/` server (web/app.py API + UI routes, web/static/ the UI, voice/, agents/, router/ calls, sip/ + media/,
 mcp.py, gateway.py = external MCP servers re-served on /mcp, screens.py = smart display home screens, gmail.py = Gmail accounts + gmail_* tools (gmail_imap.py =
-the app-password IMAP/SMTP backend), classroom.py = Google Classroom accounts + classroom_* tools, sso.py, scheduler.py, quiet.py, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
+the app-password IMAP/SMTP backend), classroom.py = Google Classroom accounts + classroom_* tools, browser.py = the built-in Google browser (CDP client; the
+image is in `browser/`), sso.py, scheduler.py, quiet.py, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
 helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §2. The Android app is a separate repo
 (telerouter-android) that shows this web UI.
 
@@ -367,17 +371,38 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   `dueTime` of `{}` is 00:00 UTC. School (Workspace for Education) admins can block unconfigured apps, and users marked
   under 18 are blocked by default: the admin must trust the client ID. Tests: fake Google + Classroom behind
   `httpx.MockTransport` (`tests/test_classroom.py`); not yet run against the real Classroom API.
+- **Built-in browser (0.28, `browser/`, `browser.py`)**: Chromium's DevTools port has no auth, hence the relay with a
+  token file; `--remote-allow-origins` is set for the loopback only. The sandbox needs `browser/seccomp-chromium.json`
+  (copied from insta_logger: Docker's default profile + the clone/unshare calls Chromium's namespace sandbox needs);
+  `CHROMIUM_NO_SANDBOX=1` exists only as a last resort. Prod's compose dir is a copy, so the seccomp file must be copied
+  there too. One tab serves the owner's screen and the agents' reads (lock + `SCREEN_IDLE`); in a headful window a
+  screenshot needs that tab in front, which a single tab guarantees. Classroom renders after `load`: `_settle` waits
+  until the text length is stable 3 polls in a row. `navigator.webdriver` stays false (no `--enable-automation`).
+  Tested against a real Chromium in the container (sign-in page, typing, sandbox) but never signed in to a real
+  Classroom account: the page mapping (`/a/not-turned-in/all` etc.) is from Classroom's public URLs, not verified on a
+  live account.
 - **Sessions API (0.17, `apisessions.py`)**: `/v1/*` is outside `/api/` on purpose (bearer token, no cookie/CSRF), so
   never add a `/v1` route without `api_token()`. A `sessions` token sees only its own sessions (404 for others). Per-session
   MCP files go through `_write_remote` (stdin) into `~/.telerouter/api/<name>/` and are passed as `--settings`/`--mcp-config`;
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.27.0, 2026-11-29)
+## Status (v0.28.0, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.28.0 (2026-11-30, owner: "i cant do o auth can you do an chroimium container just like the apps insta_logger and
+tiktok_logger u made"): **built-in Google browser** for Classroom (`browser/` image `telerouter-browser`, compose profile
+`browser`; `browser.py`; Classroom accounts of kind `browser`, ARCHITECTURE §6.3): live screen in the UI (pictures +
+click/scroll/keys/text), *Done: connect*, all classroom_* tools read the website as text + links, new
+`classroom_open_page`. CI builds both images. 6 new tests (fake Chromium over the CDP client: input mapping, URL
+allow-list, owner's screen pausing agents, missing token, connect/sign-in checks, every tool for a browser account,
+signed-out and wrong-account errors, sign-out on removal, the admin endpoints with CSRF); 335 tests pass. End to end
+locally: real browser container + telerouter + Chromium (Playwright) at 390 px: Google's sign-in page on the screen,
+tap into the field, typed text arrives, Done before signing in gives a readable error; chrome://sandbox "adequately
+sandboxed".
 
 0.27.0 (2026-11-29, owner: "Just like how gmail works can you add google classroom support too to telerouter"):
 **Google Classroom** (`classroom.py`, ARCHITECTURE §6.3): *MCP access → Google Classroom* (connect/reconnect/rename/

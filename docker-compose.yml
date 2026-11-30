@@ -31,7 +31,33 @@ services:
       TELEROUTER_WAKE_URI: tcp://127.0.0.1:10400
     volumes:
       - ./data:/data
+      # the built-in browser's relay token (only with the "browser" profile; see the browser service below)
+      - ./browser-data/shared:/browser:ro
     depends_on: [whisper, whisper-live, piper, openwakeword]
+
+  # The built-in Google browser (Classroom without an OAuth client): headful Chromium under Xvfb, sandbox on (seccomp
+  # profile below), driven by telerouter over a token-protected DevTools relay on 127.0.0.1:9230. Optional: start it
+  # with COMPOSE_PROFILES=browser in .env, after: mkdir -p browser-data/shared && sudo chown -R 1000:1000 browser-data
+  browser:
+    <<: *hardening
+    image: ghcr.io/revocx35/telerouter-browser:${TELEROUTER_VERSION:-latest}
+    build: ./browser
+    container_name: telerouter-browser
+    profiles: ["browser"]
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./browser/seccomp-chromium.json
+    tmpfs: ["/tmp:size=512m"]
+    shm_size: 1gb
+    environment:
+      SCREEN: ${BROWSER_SCREEN:-1280x800}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./browser-data:/data
+    ports: ["127.0.0.1:9230:9230"]
+    mem_limit: ${BROWSER_MEM_LIMIT:-1500m}
+    pids_limit: 1024
 
   # Speech services: reachable only from this host (127.0.0.1), never from the network.
   whisper:
