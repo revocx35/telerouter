@@ -101,7 +101,8 @@ def clean_screen(sc) -> dict | None:
             q.update(fps=_num(p.get("fps"), 0.2, 10, 2), fit=p.get("fit") if p.get("fit") in ("contain", "cover", "fill")
                      else "contain")
         elif p["kind"] == "calendar":
-            q.update(days=int(_num(p.get("days"), 1, 31, 7)), show_todo=p.get("show_todo") is not False)
+            q.update(days=int(_num(p.get("days"), 1, 31, 7)), show_todo=p.get("show_todo") is not False,
+                     view="month" if p.get("view") == "month" else "agenda")
         else:
             q.update(task_id=str(p.get("task_id") or "")[:32])
         out["panels"].append(q)
@@ -123,7 +124,7 @@ def clean_calendars(cals) -> dict:
         if not isinstance(v, dict) or not PANEL_ID_RE.match(str(k)):
             continue
         days = []
-        for d in (v.get("days") or [])[:31] if isinstance(v.get("days"), list) else []:
+        for d in (v.get("days") or [])[:42] if isinstance(v.get("days"), list) else []:
             if not isinstance(d, dict) or not re.match(r"^\d{4}-\d{2}-\d{2}$", str(d.get("date") or "")):
                 continue
             items = [{"kind": x.get("kind") if x.get("kind") in ("event", "task", "deadline") else "event",
@@ -138,6 +139,7 @@ def clean_calendars(cals) -> dict:
                 for x in (v.get("todo") or [])[:30] if isinstance(v.get("todo"), list) and isinstance(x, dict)]
         out[str(k)] = {"status": _s(v.get("status"), 20), "error": _s(v.get("error"), 300),
                        "server": _s(v.get("server"), 64), "today": _s(v.get("today"), 10), "now": _s(v.get("now"), 16),
+                       "month": _s(v.get("month"), 7) if re.match(r"^\d{4}-\d{2}$", _s(v.get("month"), 7)) else "",
                        "days": days, "todo": todo}
     return out
 
@@ -584,6 +586,42 @@ body.active #home { opacity:0; }
 .cal-it.deadline .cal-x::before { content:"Due: "; color:var(--think); }
 .cal-none { color:var(--dim); font-size:.9em; margin:.1em 0 .2em; }
 .cal-err { color:var(--off); font-size:.85em; margin-bottom:.5em; }
+/* month grid: Calendula's month view (dark theme) */
+.panel.mview > h3 { text-transform:none; letter-spacing:0; font-size:2.6vh; font-weight:600; color:var(--fg);
+  padding:1.2vh 1.6vh 1vh; }
+.mon { position:absolute; inset:0; display:flex; flex-direction:column; font-size:1.3vh; }
+.mon .cal-err { position:absolute; left:.6em; right:.6em; bottom:.4em; z-index:1; background:rgba(0,0,0,.7);
+  padding:.2em .5em; border-radius:.3em; margin:0; }
+.mon-dow { flex:none; display:grid; grid-template-columns:repeat(7, 1fr); border-bottom:1px solid #2e2c29; }
+.mon-dow div { padding:.55em .8em; font-size:.85em; font-weight:700; color:#8f897f; text-transform:uppercase;
+  letter-spacing:.08em; }
+.mon-grid { flex:1; display:grid; grid-template-columns:repeat(7, 1fr); grid-template-rows:repeat(6, 1fr); min-height:0; }
+.mon-day { border-right:1px solid #2e2c29; border-bottom:1px solid #2e2c29; padding:.3em .3em .15em; min-height:0;
+  min-width:0; overflow:hidden; display:flex; flex-direction:column; gap:.15em; background:#1c1b19; }
+.mon-day:nth-child(7n) { border-right:0; }
+.mon-day:nth-last-child(-n+7) { border-bottom:0; }
+.mon-day.wk { background:#191816; }
+.mon-day.out { background:#141311; }
+.mon-day.out .mon-n { color:#8f897f; font-weight:500; }
+.mon-n { flex:none; align-self:flex-start; display:inline-grid; place-items:center; min-width:2em; height:2em;
+  padding:0 .45em; border-radius:1em; font-size:1em; font-weight:600; color:#edeae4; font-variant-numeric:tabular-nums; }
+.mon-day.today .mon-n { background:#ff7a33; color:#1a0e05; }
+.mon-items { flex:1; min-height:0; overflow:hidden; display:flex; flex-direction:column; gap:.15em; }
+.ev { flex:none; display:flex; align-items:center; gap:.45em; min-height:1.75em; padding:.08em .45em; border-radius:.38em;
+  font-size:.96em; line-height:1.25; white-space:nowrap; overflow:hidden; color:#edeae4; }
+.ev .tt { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.ev .tm { flex:none; color:#8f897f; font-size:.94em; font-variant-numeric:tabular-nums; }
+.ev .dt { flex:none; width:.62em; height:.62em; border-radius:50%; background:#ff7a33; }
+.ev.allday { background:#ff7a33; color:#fff; font-weight:600; }
+.ev.task { font-weight:550; }
+.ev .box { flex:none; width:1em; height:1em; border-radius:50%; border:.14em solid #c9c4ba; }
+.ev.task.done .tt { text-decoration:line-through; color:#8f897f; }
+.ev.task.done .box { background:#8f897f; border-color:#8f897f; }
+.ev.deadline { color:#ff6b5e; font-weight:600; font-size:.92em; }
+.ev .flag { flex:none; width:.75em; height:.9em; border-left:.13em solid #8f897f; position:relative; }
+.ev .flag::after { content:""; position:absolute; left:0; top:0; width:.62em; height:.45em; border:.12em solid #8f897f;
+  border-left:0; }
+.mon-more { flex:none; color:#8f897f; font-size:.92em; font-weight:600; padding:.05em .45em; }
 #talk { position:absolute; inset:0; padding:10vh 7vw 6vh; display:flex; flex-direction:column; align-items:center;
   opacity:0; pointer-events:none; transition:opacity .5s ease; z-index:2; }
 body.active #talk { opacity:1; background:var(--bg); }
@@ -878,6 +916,7 @@ JS = r"""
   }
 
   function calendar(p, root, box, head, small) {
+    if (p.view === "month") { root.classList.add("mview"); return month(p, root, box, head, small); }
     var text = el("div", "text");
     text.style.fontSize = p.font_size + "vh";
     box.appendChild(text);
@@ -937,6 +976,89 @@ JS = r"""
     }
     var timer = setInterval(update, 30000);
     return { root: root, update: update, stop: function () { clearInterval(timer); } };
+  }
+
+  // the month grid, drawn like Calendula's month view: Mon-Sun columns, 6 weeks, "+N more" when a day is full
+  function month(p, root, box, head, small) {
+    var wrap = el("div", "mon");
+    wrap.style.fontSize = p.font_size + "vh";
+    box.appendChild(wrap);
+    var last = "";
+    function chip(it) {
+      var row = el("div", "ev " + (it.kind === "event" && it.all_day ? "allday" : it.kind) + (it.done ? " done" : ""));
+      if (it.kind === "event" && it.all_day) {
+        if (it.color) row.style.background = it.color;
+      } else if (it.kind === "event") {
+        var dt = el("span", "dt");
+        if (it.color) dt.style.background = it.color;
+        row.appendChild(dt);
+        if (it.time) row.appendChild(el("span", "tm", it.time));
+      } else if (it.kind === "task") {
+        var bx = el("span", "box");
+        if (it.color && !it.done) bx.style.borderColor = it.color;
+        row.appendChild(bx);
+      } else {
+        row.appendChild(el("span", "flag"));
+      }
+      row.appendChild(el("span", "tt", it.title));
+      return row;
+    }
+    function fit(items, all) {
+      // keep what fits, leaving room for "+N more" (measured after layout, like Calendula's fitMonth)
+      var avail = items.clientHeight, kids = items.children, used = 0, shown = 0;
+      if (!avail || items.scrollHeight <= avail + 1) return;
+      var gap = parseFloat(getComputedStyle(items).rowGap) || 0;
+      var moreH = parseFloat(getComputedStyle(items).fontSize) * 1.5 + gap;
+      for (var i = 0; i < kids.length; i++) {
+        var hgt = kids[i].offsetHeight + gap;
+        if (used + hgt > avail - moreH) break;
+        used += hgt; shown++;
+      }
+      while (kids.length > shown) items.removeChild(items.lastChild);
+      items.appendChild(el("div", "mon-more", "+" + (all - shown) + " more"));
+    }
+    function update(force) {
+      var c = calendars[p.id] || { status: "loading", error: "", days: [], todo: [] };
+      var today = c.today || "";
+      var now = localNow();
+      if (head) {
+        var t = c.month ? new Date(c.month + "-15T12:00:00") : today ? new Date(today + "T12:00:00") : new Date();
+        head.firstChild.textContent = p.title || t.toLocaleDateString([], { month: "long", year: "numeric" });
+        small.textContent = c.status === "stale" ? "not updated" : "";
+        small.className = c.status === "stale" ? "running" : "";
+      }
+      var sig = JSON.stringify(c) + now.slice(0, 13);
+      if (sig === last && force !== true) return;
+      last = sig;
+      while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      var dow = el("div", "mon-dow"), base = new Date(2024, 0, 1);    // a Monday
+      for (var k = 0; k < 7; k++) {
+        dow.appendChild(el("div", "", new Date(base.getTime() + k * 86400000).toLocaleDateString([], { weekday: "short" })));
+      }
+      wrap.appendChild(dow);
+      var grid = el("div", "mon-grid");
+      wrap.appendChild(grid);
+      if (c.error) wrap.appendChild(el("div", "cal-err", c.error));
+      var mon = c.month || today.slice(0, 7), cells = [];
+      c.days.slice(0, 42).forEach(function (d, i) {
+        var cell = el("div", "mon-day" + (d.date.slice(0, 7) !== mon && d.date !== today ? " out" : "") + (d.date === today ? " today" : "") +
+                              (i % 7 >= 5 ? " wk" : ""));
+        cell.appendChild(el("span", "mon-n", String(Number(d.date.slice(8, 10)))));
+        var items = el("div", "mon-items");
+        d.items.forEach(function (it) {
+          items.appendChild(chip(it));
+        });
+        cell.appendChild(items);
+        grid.appendChild(cell);
+        cells.push([items, d.items.length]);
+      });
+      if (c.status === "loading") wrap.appendChild(el("div", "note", "Loading the calendar…"));
+      cells.forEach(function (x) { fit(x[0], x[1]); });
+    }
+    var timer = setInterval(update, 60000);
+    var onResize = function () { update(true); };
+    window.addEventListener("resize", onResize);
+    return { root: root, update: update, stop: function () { clearInterval(timer); window.removeEventListener("resize", onResize); } };
   }
 
   function localNow() {

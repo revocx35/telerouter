@@ -144,6 +144,9 @@ and drag/resize them:
   once under **MCP access -> External MCP servers** (its `https://…/mcp` address and an MCP token from Calendula's
   Settings; a read-only token is enough), then pick it in the section. telerouter reads the agenda through that
   connection every 5 minutes and when you save; the screen only gets the agenda, never the address or the token.
+  **Layout: Month** (server 0.31, client 0.16) draws it like Calendula's month view: Monday-Sunday, six weeks
+  starting with this week, today circled, all-day events as coloured bars, timed events with a dot and their time,
+  tasks with a circle, deadlines with a red flag, "+N more" when a day is full. **Agenda** is the day list.
 
 Saving sends the layout to the screen at once.
 

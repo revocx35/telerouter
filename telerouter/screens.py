@@ -158,8 +158,26 @@ class CalendarError(Exception):
     pass
 
 
+MONTH_DAYS = 42              # the month grid: 6 weeks from this week's Monday (always looks ahead, like a wall calendar)
+
+
 def cal_key(p) -> str:
+    if p.view == "month":
+        return f"{p.mcp_server}|month"
     return f"{p.mcp_server}|{p.days}|{int(p.show_todo)}"
+
+
+def month_start(today: date) -> date:
+    return today - timedelta(days=today.weekday())
+
+
+def main_month(first: date) -> str:
+    """The month most of the grid's days belong to (its title; other months' days are dimmed)."""
+    counts: dict[str, int] = {}
+    for i in range(MONTH_DAYS):
+        m = (first + timedelta(days=i)).isoformat()[:7]
+        counts[m] = counts.get(m, 0) + 1
+    return max(counts, key=lambda m: (counts[m], -int(m.replace("-", ""))))
 
 
 def _cal_cache(engine: "Engine") -> dict:
@@ -202,10 +220,13 @@ def _hm(v) -> str:
     return v[11:16] if isinstance(v, str) and len(v) >= 16 and v[10] == "T" else ""
 
 
-def agenda_view(agenda: dict, colors: dict, today: date, days: int, now: str = "", todo: list | None = None) -> dict:
-    """Calendula's get_agenda (+ list_tasks) answer -> what the screen draws: one entry per day, plain fields only."""
-    last = today + timedelta(days=days - 1)
-    out: dict[date, list] = {today + timedelta(days=i): [] for i in range(days)}
+def agenda_view(agenda: dict, colors: dict, today: date, days: int, now: str = "", todo: list | None = None,
+                first: date | None = None) -> dict:
+    """Calendula's get_agenda (+ list_tasks) answer -> what the screen draws: one entry per day from `first` (default
+    today), plain fields only."""
+    first = first or today
+    last = first + timedelta(days=days - 1)
+    out: dict[date, list] = {first + timedelta(days=i): [] for i in range(days)}
 
     def color(it):
         c = colors.get(it.get("calendar"))
@@ -229,26 +250,26 @@ def agenda_view(agenda: dict, colors: dict, today: date, days: int, now: str = "
         if s is None:
             continue
         if not _hm(it.get("start")) and e and e > s:                # all-day over several days: on each of them
-            d = max(s, today)
+            d = max(s, first)
             while d <= min(e, last):
                 out[d].append(entry(it, "event", d))
                 n += 1
                 d += timedelta(days=1)
         else:
-            d = max(s, today)
+            d = max(s, first)
             if d <= last:
                 out[d].append(entry(it, "event", d))
                 n += 1
     placed = set()
     for it in agenda.get("placed_tasks") or []:
         d = _day(it.get("start")) if isinstance(it, dict) else None
-        if d is not None and today <= d <= last and n < CAL_MAX_ITEMS:
+        if d is not None and first <= d <= last and n < CAL_MAX_ITEMS:
             out[d].append(entry(it, "task"))
             placed.add((it.get("id"), d))
             n += 1
     for it in agenda.get("deadlines") or []:
         d = _day(it.get("deadline")) if isinstance(it, dict) else None
-        if d is not None and today <= d <= last and (it.get("id"), d) not in placed and n < CAL_MAX_ITEMS:
+        if d is not None and first <= d <= last and (it.get("id"), d) not in placed and n < CAL_MAX_ITEMS:
             out[d].append(entry(it, "deadline"))
             n += 1
     view = []
@@ -266,7 +287,7 @@ def agenda_view(agenda: dict, colors: dict, today: date, days: int, now: str = "
             "days": view, "todo": tasks}
 
 
-async def fetch_calendar(engine: "Engine", server_id: str, days: int, todo: bool) -> dict:
+async def fetch_calendar(engine: "Engine", server_id: str, days: int, todo: bool, view: str = "agenda") -> dict:
     """Read the agenda through the gateway's existing connection (read-only tools only)."""
     srv = next((s for s in engine.gateway.servers if s.id == server_id), None)
     if srv is None:
@@ -281,8 +302,11 @@ async def fetch_calendar(engine: "Engine", server_id: str, days: int, todo: bool
         raise CalendarError(f"{srv.name} has no get_agenda tool (is it a Calendula server?)")
     ctx = await _call(engine, up, "get_context", {}) if "get_context" in tools else {}
     today = _day(ctx.get("today")) or date.today()
+    first = today
+    if view == "month":
+        first, days, todo = month_start(today), MONTH_DAYS, False
     agenda = await _call(engine, up, "get_agenda",
-                         {"start": today.isoformat(), "end": (today + timedelta(days=days - 1)).isoformat()})
+                         {"start": first.isoformat(), "end": (first + timedelta(days=days - 1)).isoformat()})
     colors = {}
     if "list_calendars" in tools:
         cals = (await _call(engine, up, "list_calendars", {})).get("calendars") or []
@@ -290,9 +314,12 @@ async def fetch_calendar(engine: "Engine", server_id: str, days: int, todo: bool
     open_tasks = []
     if todo and "list_tasks" in tools:
         open_tasks = (await _call(engine, up, "list_tasks", {"status": "unplaced", "limit": CAL_MAX_TODO})).get("tasks")
-    view = agenda_view(agenda, colors, today, days, ctx.get("now") or "", open_tasks if isinstance(open_tasks, list) else [])
-    view["server"] = srv.name[:64]
-    return view
+    out = agenda_view(agenda, colors, today, days, ctx.get("now") or "",
+                      open_tasks if isinstance(open_tasks, list) else [], first)
+    out["server"] = srv.name[:64]
+    if view == "month":
+        out["month"] = main_month(first)
+    return out
 
 
 def _cal_sig(v: dict | None) -> str:
@@ -311,12 +338,12 @@ async def refresh_calendars(engine: "Engine", client_id: str | None = None) -> N
         for sc in screens:
             for p in sc.panels:
                 if p.kind == "calendar":
-                    wanted[cal_key(p)] = (p.mcp_server, p.days, p.show_todo)
+                    wanted[cal_key(p)] = (p.mcp_server, p.days, p.show_todo, p.view)
         changed = set()
-        for key, (sid, days, todo) in wanted.items():
+        for key, (sid, days, todo, view) in wanted.items():
             old = cache.get(key)
             try:
-                new = await fetch_calendar(engine, sid, days, todo)
+                new = await fetch_calendar(engine, sid, days, todo, view)
             except CalendarError as e:
                 new = dict(old) if old and old.get("status") in ("ok", "stale") else \
                     {"status": "error", "days": [], "todo": []}

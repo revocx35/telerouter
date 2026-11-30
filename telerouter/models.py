@@ -1056,6 +1056,7 @@ class ScreenPanel(BaseModel):
     mcp_server: str = ""                                 # ExternalMcpServer.id
     days: int = Field(default=7, ge=1, le=31)            # today and the days after it
     show_todo: bool = True                               # also list open tasks that are not on a day yet
+    view: Literal["agenda", "month"] = "agenda"          # a day list, or the month grid (Calendula's month view)
 
     @field_validator("id")
     @classmethod

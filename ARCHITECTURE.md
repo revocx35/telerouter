@@ -229,7 +229,7 @@ or a custom installed font name, weight, colour, date/seconds/12 h) and up to 12
 x/y/w/h in % of the screen: `web` (a sandboxed iframe, optional reload and zoom), `vnc` (host/port/password/fps/fit),
 `rtsp` (0.24: `rtsp_url` without credentials + `username` + `password`; a pasted `rtsp://user:pass@…` is split by
 `ScreenPanel._split_rtsp`, in the browser too) `task` (a scheduled task's last successful `reply` + the newest error) or `calendar` (0.30: `mcp_server` = an
-`ExternalMcpServer` id, `days` 1-31, `show_todo`). The server sends the whole thing as one
+`ExternalMcpServer` id, `days` 1-31, `show_todo`, `view` agenda|month). The server sends the whole thing as one
 `display` message on hello, on `PUT /api/screens/{client_id}`, and when a run of a shown task starts or ends
 (`Scheduler._screens` -> `screens.task_changed`). Positions are percentages so one layout fits any resolution; the
 page reports its size (`/size` -> `display_size`) so the web editor (*Screens* page, pointer-event drag/resize,
@@ -245,7 +245,10 @@ on each day, events begun earlier marked `continued`, a placed task not repeated
 server is not connected); saving a screen or a display connecting refreshes that screen at once. A screen is pushed
 only when its agenda changed; a failed read keeps the last agenda as `stale` with the error. The client
 (`clean_calendars`) re-checks every field before the page sees it; the page renders with `textContent` only and dims
-items whose end is before the device's local time.
+items whose end is before the device's local time. `view: month` (0.31, client 0.16) reads 42 days from this week's
+Monday (`month_start`; a rolling wall calendar, not the calendar month), sends `month` = the month most of those days
+belong to (`main_month`: the title; other months' days are dimmed) and leaves out the To do list; the page draws
+Calendula's dark month view with fixed Calendula colours and fits each day's items after layout ("+N more").
 
 On the client, `Display.set_screen` keeps the VNC credentials in the process (`_vnc_cfg`) and gives the page only
 `clean_screen()` (no passwords, numbers clamped, only http(s) frames). VNC viewers (`vnc.py`: RFB 3.3-3.8, security

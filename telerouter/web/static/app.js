@@ -510,7 +510,7 @@ async function screensPage(main, rest) {
     if (p.kind === "rtsp") { const m = /^rtsps?:\/\/([^/?]+)/.exec(p.rtsp_url || ""); return m ? m[1] : "no address yet"; }
     if (p.kind === "calendar") {
       const m = d.calendars.find(x => x.id === p.mcp_server);
-      return m ? `${m.name} · ${p.days === 1 ? "today" : p.days + " days"}` : "pick the calendar server";
+      return m ? `${m.name} · ${p.view === "month" ? "month" : p.days === 1 ? "today" : p.days + " days"}` : "pick the calendar server";
     }
     const t = d.tasks.find(x => x.id === p.task_id);
     return t ? t.name : "pick a task";
@@ -639,9 +639,11 @@ async function screensPage(main, rest) {
       field("Calendar server", sel("mcp_server", p.mcp_server, [["", d.calendars.length ? "pick the server…" : "none yet: add Calendula under MCP access → External MCP servers"],
         ...d.calendars.map(m => [m.id, m.name + (m.status === "connected" ? "" : ` (${m.status})`)])]),
         "Your Calendula, connected under MCP access → External MCP servers (its MCP address and a read-only token are enough). telerouter reads the agenda every 5 minutes and when you save; the screen never gets the token."),
-      field("Days to show", num("days", p.days, { min: 1, max: 31 }), "Today and the days after it. Empty days after today are left out."),
-      field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 })),
-      el("div", { class: "row" }, chk("show_todo", p.show_todo, "Also list tasks that are not on a day yet (To do)"))]
+      field("Layout", sel("view", p.view || "agenda", [["month", "Month (like Calendula's month view)"], ["agenda", "Agenda (list of the next days)"]])),
+      ...(p.view === "month" ? [] : [
+        field("Days to show", num("days", p.days, { min: 1, max: 31 }), "Today and the days after it. Empty days after today are left out.")]),
+      field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 }), p.view === "month" ? "About 1.3 suits a month grid." : ""),
+      p.view === "month" ? null : el("div", { class: "row" }, chk("show_todo", p.show_todo, "Also list tasks that are not on a day yet (To do)"))]
       : [
       field("Scheduled task", sel("task_id", p.task_id, [["", "pick a task…"], ...d.tasks.map(t => [t.id, t.name])]), "Shows the summary of its last successful run and updates after every run. Long summaries scroll slowly."),
       field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 }))];
@@ -655,6 +657,11 @@ async function screensPage(main, rest) {
       el("p", { class: "hint" }, "Drag the section to move it; drag its bottom-right corner to resize it."));
     bind(f, p, name => {
       if (name === "password") p.password_set = false;
+      if (name === "view") {               // a month grid needs smaller text and room: redraw the fields
+        if (p.view === "month" && p.font_size >= 2) { p.font_size = 1.3; if (p.w < 50) { p.w = Math.min(60, 100 - p.x); p.h = Math.min(70, 100 - p.y); } }
+        if (p.view === "agenda" && p.font_size < 2) p.font_size = 2.4;
+        setTimeout(drawProps);
+      }
       if (name === "rtsp_url") {          // user:password@ pasted with the address: split it out right away
         const m = /^(rtsps?:\/\/)([^/@]*)@(.*)$/.exec(p.rtsp_url);
         if (m) {
@@ -678,12 +685,12 @@ async function screensPage(main, rest) {
     const n = sc.panels.length;
     const p = { id, kind, title: "", x: clamp(4 + n * 3, 0, 60), y: clamp(6 + n * 3, 0, 60), w: 36, h: 36, font_size: 2.4,
       url: "", refresh_minutes: 0, zoom: 100, host: "", port: 5900, password: "", fps: 2, fit: "contain", task_id: "",
-      rtsp_url: "", username: "", mcp_server: "", days: 7, show_todo: true };
+      rtsp_url: "", username: "", mcp_server: "", days: 7, show_todo: true, view: "month" };
     if (kind === "task" && d.tasks.length) p.task_id = d.tasks[0].id;
     if (kind === "calendar") {
       const m = d.calendars.find(x => /calend/i.test(x.name)) || (d.calendars.length === 1 ? d.calendars[0] : null);
       if (m) p.mcp_server = m.id;
-      p.w = 30; p.h = 60;
+      p.w = 60; p.h = 70; p.font_size = 1.3;
     }
     sc.panels.push(p);
     selected = id;
