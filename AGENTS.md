@@ -66,6 +66,9 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   from `McpToken.classroom` (account ids), never from `scopes`. Read-only on purpose: only `*.readonly` scopes (+
   `profile.emails`). It reuses Gmail's OAuth client and callback route: a new Google flow must keep `owns(state)`
   dispatching in `gmail_finish` / the callback, not register another redirect URI.
+- Data reads of Classroom (`TODO`, `STATUS` scripts) must go through `GoogleBrowser._until` with a `READY` check, not
+  `_settle` alone: Classroom draws its menus first and fetches lists afterwards, so a page whose text stopped
+  changing can still have an empty or partial list (0.31.2 fix). A new data script needs its own `READY` entry.
 - Classroom refs are always `canon(course)/canon(assignment)` (API numbers): never hand out the website's base64 ids,
   or Calendula links made through the other kind of account stop matching. Parse Classroom pages only with `?hl=en`
   (`TODO`/`STATUS` scripts): the owner's UI is Turkish.
@@ -408,11 +411,17 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.31.1, 2026-11-30)
+## Status (v0.31.2, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.31.2 (2026-11-30, owner: "even tough i finished my geopgraphy homework due today it still shows its deadline on the
+day"): Classroom's to-do lists and an assignment's status are read only once Classroom has drawn them
+(`GoogleBrowser._until` + `READY`): a read could come back empty or partial, so a turned-in homework was in no list
+and its Calendula task stayed open. 1 new test (empty → partial → full list, status without buttons first; fails on
+0.31.1). Live: three full reads in a row identical (8 assigned / 7 missing / 20 turned in).
 
 0.31.1 (2026-11-30, owner: "remove the days from the next month its too crowded"): the month grid ends at the
 month's end (5 or fewer rows), client 0.16.1.

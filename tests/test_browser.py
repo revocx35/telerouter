@@ -91,10 +91,17 @@ class FakeChromium:
                 return {"result": {"value": 2}}
             if e == TODO:
                 view = self.url.split("/a/")[1].split("/")[0]
-                return {"result": {"value": {"url": self.url, "items": TODOS.get(view, []),
+                self.lag = getattr(self, "lag", 0) - 1
+                items = TODOS.get(view, [])
+                items = [] if self.lag >= 2 else items[:1] if self.lag >= 0 else items      # still drawing the list
+                return {"result": {"value": {"url": self.url, "items": items,
                                              "account": f"Google Account: Kid ({self.email})"}}}
             if e == STATUS:
                 done = "NDQ0" in self.url or getattr(self, "submitted", False)
+                self.lag = getattr(self, "lag", 0) - 1
+                if self.lag >= 0:                                  # the buttons are not drawn yet
+                    return {"result": {"value": {"url": self.url, "title": "", "buttons": ["Main Menu"],
+                                                 "account": f"Google Account: Kid ({self.email})"}}}
                 return {"result": {"value": {"url": self.url, "title": "Poem" if done else "Essay",
                                              "buttons": ["Resubmit"] if done else ["Mark as done", "Turn in"],
                                              "account": f"Google Account: Kid ({self.email})"}}}
@@ -347,3 +354,14 @@ async def test_structured_assignments_and_state(tmp_path):
     e.store.config.mcp_tokens[0].classroom = [acc.id]
     r = (await call(server, tok, "classroom_assignments", state="missing"))["structuredContent"]
     assert [a["title"] for a in r["assignments"]] == ["Lab report"]
+
+
+async def test_lists_and_status_wait_until_classroom_has_drawn_them(tmp_path):
+    e, chromium, server, tok, clock = make(tmp_path)
+    e.classroom.clock = lambda: dt.datetime(2026, 11, 30, 12, tzinfo=dt.timezone.utc).timestamp()
+    acc = await e.classroom.connect_browser()
+    chromium.lag = 4                       # each page first shows nothing, then a partial list, then everything
+    rows = {r["ref"]: r for r in await e.classroom.assignments(acc, ("assigned",))}
+    assert set(rows) == {"900872144495/111", "900872144495/222"}          # not the empty or partial first reads
+    chromium.lag = 3
+    assert (await e.classroom.assignment_state(acc, "900872144495", "444"))["state"] == "turned_in"

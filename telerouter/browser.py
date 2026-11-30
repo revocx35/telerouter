@@ -336,14 +336,38 @@ class GoogleBrowser:
         async with self.lock:
             await self._do("Page.navigate", {"url": url}, 30)
             await self._settle(max_wait)
-            if expand and await self.eval(EXPAND, 10):
-                await asyncio.sleep(self.poll)
-                await self._settle(8)
-            page = await self.eval(script, 20) or {}
+            check = READY.get(script)
+            if check is None:                      # free text for agents: the settled page is enough
+                if expand and await self.eval(EXPAND, 10):
+                    await asyncio.sleep(self.poll)
+                    await self._settle(8)
+                page = await self.eval(script, 20) or {}
+            else:                                  # data (to-do lists, a status): wait until the answer itself is there
+                page = await self._until(script, check, max_wait)
+                if expand and await self.eval(EXPAND, 10):
+                    await asyncio.sleep(self.poll)
+                    page = await self._until(script, check, 10, at_least=len(page.get("items") or []))
         host = re.match(r"^https://([^/]+)", str(page.get("url", "")))
         if not host or host[1] != "classroom.google.com":
             raise BrowserError("the built-in browser is not signed in to Google Classroom; the owner must sign in "
                                "again under MCP access → Google Classroom (built-in browser)")
+        return page
+
+    async def _until(self, script: str, check, max_wait: float, at_least: int = 0) -> dict:
+        """Runs `script` until `check(page)` says the answer is real and the same 3 times in a row. Classroom draws
+        its menus first and fetches the lists afterwards, so a quiet page is not yet a finished one (an assignment
+        missing from a half-drawn list kept a finished homework open in Calendula). Gives up after max_wait and
+        returns the last answer."""
+        tries = max(3, int(max_wait / 0.5))
+        last, same, page = None, 0, {}
+        for _ in range(tries):
+            page = await self.eval(script, 20) or {}
+            good, sig = check(page, at_least)
+            same = same + 1 if sig == last else 0
+            last = sig
+            if good and same >= 2:
+                break
+            await asyncio.sleep(self.poll)
         return page
 
     async def _settle(self, max_wait: float) -> None:
@@ -367,6 +391,25 @@ class GoogleBrowser:
                 same = 0
             last = n
             await asyncio.sleep(self.poll)
+
+
+STATUS_BUTTONS = {"unsubmit", "resubmit", "undo turn in", "unsubmit assignment", "turn in", "mark as done",
+                  "hand in", "submit"}
+
+
+def _todo_ready(page: dict, at_least: int = 0) -> tuple[bool, Any]:
+    items = page.get("items") or []
+    sig = tuple(sorted(str(i.get("href", "")) for i in items if isinstance(i, dict)))
+    return len(items) > 0 and len(items) >= at_least, sig
+
+
+def _status_ready(page: dict, at_least: int = 0) -> tuple[bool, Any]:
+    btns = {str(b).strip().lower() for b in page.get("buttons") or []}
+    found = tuple(sorted(btns & STATUS_BUTTONS))
+    return bool(found), found
+
+
+READY = {TODO: _todo_ready, STATUS: _status_ready}
 
 
 def _frac(v: Any) -> float:
