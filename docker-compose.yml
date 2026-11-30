@@ -40,7 +40,8 @@ services:
   # with COMPOSE_PROFILES=browser in .env, after: mkdir -p browser-data/shared && sudo chown -R 1000:1000 browser-data
   browser:
     <<: *hardening
-    image: ghcr.io/revocx35/telerouter-browser:${TELEROUTER_VERSION:-latest}
+    # Pinned on its own (BROWSER_VERSION): a telerouter update then doesn't restart the browser (and its Google session)
+    image: ghcr.io/revocx35/telerouter-browser:${BROWSER_VERSION:-${TELEROUTER_VERSION:-latest}}
     build: ./browser
     container_name: telerouter-browser
     profiles: ["browser"]

@@ -17,7 +17,11 @@ RUN apt-get update \
  && mkdir -p /data && chown 1000:1000 /data && chmod 0700 /data
 
 COPY relay.py /usr/local/bin/telerouter-browser
-RUN chmod 0755 /usr/local/bin/telerouter-browser
+# RestoreOnStartup=1 ("continue where you left off") is what makes Chromium keep session-only cookies across restarts:
+# Google sets one when it rotates its sign-in cookies, and without it every restart ended the Google session.
+# No password saving or browser sign-in: the owner's password is only typed into Google's page, never stored.
+COPY policies.json /etc/chromium/policies/managed/telerouter.json
+RUN chmod 0755 /usr/local/bin/telerouter-browser && chmod 0644 /etc/chromium/policies/managed/telerouter.json
 
 ENV HOME=/data/home SCREEN=1280x800 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000

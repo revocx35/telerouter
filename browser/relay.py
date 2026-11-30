@@ -93,11 +93,11 @@ def chromium_argv(w: int, h: int) -> list[str]:
             "--force-device-scale-factor=1", "--ignore-gpu-blocklist",
             "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
             "--disable-backgrounding-occluded-windows", "--window-position=0,0", f"--window-size={w},{h}",
-            "--start-maximized"]
+            "--start-maximized", "--restore-last-session"]
     if os.environ.get("CHROMIUM_NO_SANDBOX") == "1":
         log.warning("CHROMIUM_NO_SANDBOX=1: Chromium's sandbox is OFF (fix the seccomp profile instead)")
         args.append("--no-sandbox")
-    return args + ["about:blank"]
+    return args                  # no start URL: the restored tab is the only one (telerouter drives a single tab)
 
 
 def browser_ws() -> str:

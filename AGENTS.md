@@ -381,10 +381,15 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   there too. One tab serves the owner's screen and the agents' reads (lock + `SCREEN_IDLE`); in a headful window a
   screenshot needs that tab in front, which a single tab guarantees. Classroom renders after `load`: `_settle` waits
   until the text length is stable 3 polls in a row. `navigator.webdriver` stays false (no `--enable-automation`).
-  **Stop Chromium cleanly** (relay `shutdown()`: SIGTERM, wait up to 20 s; compose `stop_grace_period: 40s`): on
-  2026-11-30 the owner's Google session ended ("choose an account") after a container restart, most likely because a
-  killed Chromium lost Google's newest rotated sign-in cookies. A new sign-in may still be needed now and then (school
-  accounts can have session limits): reads then fail with "not signed in" and the account shows the error.
+  **Google sign-outs on every browser restart (found 2026-11-30)**: Google rotates its sign-in cookies every ~10 min
+  while a Google page is open (`accounts.google.com/RotateCookiesPage`) and the rotation leaves a *session-only*
+  cookie; Chromium drops session cookies at exit unless startup is "continue where you left off". So a restart after
+  the first rotation ended the session (Google shows "choose an account"), a restart before it didn't. Fixed in 0.29.2
+  with the managed policy `RestoreOnStartup: 1` + `--restore-last-session` (browser/policies.json): session cookies
+  now survive restarts (tested: a session cookie survives a container recreate with the new image, is lost with
+  0.29.1). Not the cause, checked: cookie encryption (`v10`, fixed key), lost rotations (clean stop since 0.29.1 did
+  not help), device-bound sessions (Debian's Chromium has no field trials). The restored tab is the only tab
+  (`_tab()` closes extras). `BROWSER_VERSION` pins the browser image so telerouter updates don't restart it.
   The page mapping was checked on the owner's real (Turkish) school account on 2026-11-30: home 17 `/c/<id>` links,
   to-do/missing/done pages with `/c/<cid>/a/<aid>/details` links, classwork, stream and people pages all load.
   **The UI follows the account's language**: the account button says "Google Hesabı: Name (address)" in Turkish, so
@@ -396,11 +401,16 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.29.1, 2026-11-30)
+## Status (v0.29.2, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.29.2 (2026-11-30, owner: "why does it keep signing out can you dig into it"): the real cause of the Google
+sign-outs (session-only cookie from Google's rotation dropped at every restart; see the browser gotcha) fixed with
+`RestoreOnStartup`; password saving, browser sign-in and sync off by policy; `BROWSER_VERSION` decouples the browser
+image from telerouter releases.
 
 0.29.1 (2026-11-30): the browser container stops Chromium cleanly (SIGTERM + wait, `stop_grace_period: 40s`) after the
 owner's Google session was lost on a restart.

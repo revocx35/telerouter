@@ -391,7 +391,8 @@ There are two ways to connect; both give the same tools and boxes.
   docker compose up -d                         # needs browser/seccomp-chromium.json next to docker-compose.yml
   ```
 
-  It holds one Google sign-in (one browser account). It uses about 0.5-1 GB of RAM. While you use its screen, agents
+  It holds one Google sign-in (one browser account) and keeps it across restarts; set `BROWSER_VERSION` in `.env` to
+  pin its image so telerouter updates don't restart it. It uses about 0.5-1 GB of RAM. While you use its screen, agents
   wait (about a minute and a half after your last action). *Remove* signs the browser out of Google.
 * **Google sign-in** (API, structured answers with exact due times and grades): uses the same **Google OAuth client**
   as Gmail's Google sign-in (set it up on the Gmail card, steps above) and the same redirect URI; in that Google Cloud

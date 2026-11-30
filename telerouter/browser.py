@@ -219,7 +219,13 @@ class GoogleBrowser:
         if self.session:
             return cdp, self.session
         targets = (await cdp.call("Target.getTargets")).get("targetInfos") or []
-        page = next((t for t in targets if t.get("type") == "page"), None)
+        pages = [t for t in targets if t.get("type") == "page"]
+        page = pages[0] if pages else None
+        for extra in pages[1:]:                    # a restored session can bring more tabs: keep exactly one
+            try:
+                await cdp.call("Target.closeTarget", {"targetId": extra["targetId"]})
+            except BrowserError:
+                pass
         tid = page["targetId"] if page else (await cdp.call("Target.createTarget", {"url": "about:blank"}))["targetId"]
         self.session = (await cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True}))["sessionId"]
         for m in ("Page.enable", "Runtime.enable"):
