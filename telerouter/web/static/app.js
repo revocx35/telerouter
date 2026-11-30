@@ -1928,6 +1928,9 @@ function classroomCard(cd) {
         el("li", {}, "OAuth consent screen → Data access: the Classroom scopes are added automatically when you sign in; Google shows an \"unverified app\" warning for your own app: continue."),
         el("li", {}, "School accounts: the school's Google Workspace admin decides whether third-party apps may use Classroom. Students marked under 18 can't sign in to unconfigured apps; the admin must trust the OAuth client ID shown on the Gmail card.")),
       el("p", { class: "hint" }, "The built-in browser needs none of this: it reads the Classroom website like you do.")),
+    el("details", {}, el("summary", {}, "Connect an app (e.g. Calendula) to Classroom"),
+      el("p", { class: "hint" }, "Apps read assignments and whether they were turned in through telerouter's Classroom API (/v1/classroom). Give the app: this address as your network reaches it, a token (Tokens → New token, no boxes; then Edit → Classroom: tick the account) and this CA fingerprint:"),
+      copyBox(cd.ca_sha256 || "")),
     APP ? el("p", { class: "hint" }, "Google sign-in needs a browser (Google blocks it inside apps).") : null);
 }
 

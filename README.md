@@ -406,6 +406,27 @@ students marked as under 18 can't sign in to an app the admin hasn't trusted (th
 browser. Due times are shown in UTC and in the quiet-hours time zone (Google sign-in) or as Classroom shows them in the
 browser's `TZ` (built-in browser).
 
+### Classroom API (for apps such as Calendula)
+
+Apps read assignments and whether they were turned in over HTTPS with a telerouter token that has a Classroom box
+ticked (*Tokens → New token*, no boxes needed, then *Edit → Classroom*). It is read-only and works for both kinds of
+account; the built-in browser takes ~20 s for a full list, so answers are cached for 2 minutes, and while you use its
+screen the API answers `503` with `Retry-After`.
+
+```
+GET /v1/classroom/accounts
+GET /v1/classroom/assignments[?account=<address>&state=assigned,missing,turned_in]
+    → {"account", "timezone", "assignments": [{"ref": "<course id>/<assignment id>", "course", "title",
+       "due": "YYYY-MM-DD[THH:MM]" | "", "due_text", "state": "assigned|missing|turned_in", "url"}]}
+GET /v1/classroom/assignments/<course id>/<assignment id>[?account=]   → {"ref", "title", "state"}
+Authorization: Bearer trm_...
+```
+
+`ref` uses Classroom's API numbers for both kinds of account (the website's base64 ids are converted), so a link made
+from either side matches. Agents get the same list with `classroom_assignments`. **Calendula** uses this to mark a
+homework task done when its assignment is turned in: in Calendula, *Settings → Classroom*, paste telerouter's address
+on your network, the token and the CA fingerprint shown on the Classroom card (*Connect an app*).
+
 ## Sessions API (let other apps run agent tasks)
 
 Apps can start agent sessions on a machine, hand them a task and read the outcome over HTTPS — for example

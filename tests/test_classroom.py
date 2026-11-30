@@ -329,3 +329,14 @@ def test_admin_api_connects_through_gmails_callback_and_grants(web):
     assert google.revoked == ["rt-kid@school.example"]
     t = next(x for x in c.get("/api/mcp-tokens").json()["tokens"] if x["name"] == "homework")
     assert t["classroom"] == []
+
+
+async def test_structured_assignments_from_the_api():
+    e, google, _, _ = make()
+    acc = await connect(e, google)
+    rows = {r["ref"]: r for r in await e.classroom.assignments(acc)}
+    assert {k: v["state"] for k, v in rows.items()} == {"111/w1": "assigned", "111/w2": "missing", "222/w3": "turned_in"}
+    assert rows["111/w1"]["due"].count("T") == 1 and rows["111/w1"]["course"] == "Math"
+    assert [r["ref"] for r in await e.classroom.assignments(acc, ("turned_in",))] == ["222/w3"]
+    assert (await e.classroom.assignment_state(acc, "222", "w3"))["state"] == "turned_in"
+    assert (await e.classroom.assignment_state(acc, "111", "w1"))["state"] == "assigned"

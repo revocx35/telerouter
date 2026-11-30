@@ -1910,7 +1910,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         g = cfg.gmail
         redirect = gmail_redirect(request)
         return {"client_ready": bool(g.client_id and g.client_secret), "effective_redirect_uri": redirect,
-                "browser_ready": engine.browser.configured(),
+                "browser_ready": engine.browser.configured(), "ca_sha256": tls.ca_sha256,
                 "paste": gmailmod.is_loopback(redirect),
                 "accounts": [engine.classroom.info(a) for a in cfg.classroom.accounts],
                 "tokens": [{"id": t.id, "name": t.name, "agent": bool(t.agent_id), "classroom": t.classroom}
@@ -2042,6 +2042,67 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             return await coro
         except ApiError as e:
             raise HTTPException(e.status, e.detail) from e
+
+    # -- Classroom API (/v1/classroom, 0.29): apps (e.g. Calendula) read assignments and their state -------------
+    # A bearer token with at least one Classroom box (MCP access → Tokens → Edit → Classroom) is the whole credential;
+    # the token's boxes decide which accounts it sees. Read-only. Bad tokens are throttled per IP like the Sessions API.
+    def classroom_token(request: Request) -> McpToken:
+        ip = client_ip(request)
+        try:
+            throttle.check(f"v1:{ip}")
+        except security.Locked as e:
+            raise HTTPException(429, "too many attempts, try again later",
+                                headers={"Retry-After": str(int(e.retry_after) + 1)}) from e
+        tok = engine.mcp.authenticate(request)
+        if not tok or not engine.classroom.accounts_for(tok):
+            try:
+                throttle.begin(f"v1:{ip}")
+            except security.Locked:
+                pass
+            raise HTTPException(401, "a token with a Classroom account ticked is required",
+                                headers={"WWW-Authenticate": 'Bearer realm="telerouter"'})
+        return tok
+
+    async def classroom_call(coro):
+        try:
+            return await coro
+        except gmailmod.GmailError as e:
+            text = str(e)
+            if any(w in text for w in ("using the browser", "cannot reach", "did not answer", "not signed in",
+                                       "signed out", "not set up")):
+                raise HTTPException(503, text, headers={"Retry-After": "120"}) from e
+            raise HTTPException(422, text) from e
+
+    def classroom_states(raw: str) -> tuple[str, ...]:
+        from ..classroom import STATES
+        want = tuple(s.strip() for s in raw.split(",") if s.strip()) if raw else STATES
+        if any(s not in STATES for s in want):
+            raise HTTPException(422, f"state: any of {', '.join(STATES)}")
+        return want
+
+    @app.get("/v1/classroom/accounts")
+    async def v1_classroom_accounts(request: Request):
+        tok = classroom_token(request)
+        return {"accounts": [{"id": a.id, "email": a.email, "name": a.name, "kind": a.kind,
+                              "needs_reconnect": bool(a.error)} for a in engine.classroom.accounts_for(tok)]}
+
+    @app.get("/v1/classroom/assignments")
+    async def v1_classroom_assignments(request: Request, account: str = "", state: str = ""):
+        tok = classroom_token(request)
+        want = classroom_states(state[:100])
+        acc = await classroom_call(_pick(tok, account[:320]))
+        rows = await classroom_call(engine.classroom.assignments(acc, want))
+        return {"account": acc.email, "timezone": engine.classroom.tz, "assignments": rows}
+
+    @app.get("/v1/classroom/assignments/{course_id}/{assignment_id}")
+    async def v1_classroom_assignment(request: Request, course_id: str, assignment_id: str, account: str = ""):
+        tok = classroom_token(request)
+        acc = await classroom_call(_pick(tok, account[:320]))
+        return {"account": acc.email,
+                **await classroom_call(engine.classroom.assignment_state(acc, course_id[:100], assignment_id[:100]))}
+
+    async def _pick(tok, ref):
+        return engine.classroom.pick(tok, ref)
 
     @app.get("/v1/machines")
     async def v1_machines(request: Request):

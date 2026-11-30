@@ -66,6 +66,9 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   from `McpToken.classroom` (account ids), never from `scopes`. Read-only on purpose: only `*.readonly` scopes (+
   `profile.emails`). It reuses Gmail's OAuth client and callback route: a new Google flow must keep `owns(state)`
   dispatching in `gmail_finish` / the callback, not register another redirect URI.
+- Classroom refs are always `canon(course)/canon(assignment)` (API numbers): never hand out the website's base64 ids,
+  or Calendula links made through the other kind of account stop matching. Parse Classroom pages only with `?hl=en`
+  (`TODO`/`STATUS` scripts): the owner's UI is Turkish.
 - Classroom accounts of kind `browser` (0.28) go through `Classroom.web_page` → `GoogleBrowser.read`: keep every tool
   working for both kinds (the browser kind answers with page text + links). Never widen `read()` beyond
   classroom.google.com or let `go` take a URL; never log `/api/browser/input` payloads (they carry passwords).
@@ -389,11 +392,20 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.28.1, 2026-11-30)
+## Status (v0.29.0, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.29.0 (2026-11-30, owner: "can you also add an clasroom api and also add clasroom connection to calendular ... the
+agent can tie an homework task to an homework so when i actualy finish and submit it that task autmaticly gets marked
+as done"): **Classroom API** `/v1/classroom` + structured `Classroom.assignments` / `assignment_state` for both kinds
+(ARCHITECTURE §6.3) and the `classroom_assignments` MCP tool; the Classroom card shows the CA fingerprint for apps.
+Calendula 1.1.0 connects to it (its own repo). The to-do pages are read with `?hl=en`, checked on the owner's real
+account: 9 assigned / 7 missing / 19 turned in, every due text parsed, single-assignment state matches the lists.
+4 new tests (ids/refs/due parsing, structured lists + state through the fake browser and the fake Google API, the REST
+API's auth, states, busy 503); 339 tests pass.
 
 0.28.1 (2026-11-30, owner: "Classroom opened, but the signed-in address could not be read ... i get this even when its
 open"): the account address is found in any UI language (the owner's Classroom is Turkish: "Google Hesabı"). Test added.

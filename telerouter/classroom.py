@@ -19,6 +19,7 @@ least one, and every call checks the account again.
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -32,7 +33,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .browser import BrowserError, account_email
+from .browser import STATUS, TODO, BrowserError, account_email
 from .gmail import AUTH_URL, G, GmailError, Pending, _b64url, _Revoked, _rt
 from .models import ClassroomAccount, McpToken
 
@@ -64,6 +65,75 @@ WEB_LINK = re.compile(r"^https://(classroom\.google\.com|docs\.google\.com|drive
                       r"youtu\.be|forms\.gle)/")
 WEB_COURSE = re.compile(r"^https://classroom\.google\.com/(?:u/\d+/)?c/([A-Za-z0-9_=-]{1,100})/?$")
 WEB_TTL = 300
+LIST_TTL = 120                    # structured assignment lists (the REST API) are cached this long per account
+STATES = ("assigned", "missing", "turned_in")
+TODO_VIEW = {"assigned": "not-turned-in", "missing": "missing", "turned_in": "turned-in"}
+WORK_URL = re.compile(r"/c/([A-Za-z0-9_=-]{1,100})/(?:a|sa|mc)/([A-Za-z0-9_=-]{1,100})(?:/|$|\?)")
+MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def canon(v: str) -> str:
+    """One id for a course or assignment whatever its source: the API uses numbers, the website their base64
+    ("OTAwODcyMTQ0NDk1" = "900872144495")."""
+    v = str(v or "").strip()
+    if v.isdigit():
+        return v
+    try:
+        raw = base64.urlsafe_b64decode(v + "=" * (-len(v) % 4)).decode("ascii")
+    except Exception:
+        return v
+    return raw if raw.isdigit() and 0 < len(raw) <= 30 else v
+
+
+def parse_ref(text: str) -> tuple[str, str] | None:
+    """(course id, assignment id), canonical, from a Classroom link or "course/assignment"."""
+    t = str(text or "").strip()
+    m = WORK_URL.search(t)
+    if m:
+        return canon(m[1]), canon(m[2])
+    m = re.fullmatch(r"([A-Za-z0-9_=-]{1,100})/([A-Za-z0-9_=-]{1,100})", t)
+    return (canon(m[1]), canon(m[2])) if m else None
+
+
+def parse_due(text: str, group: str, today: dt.date) -> str:
+    """Classroom's English due text ("Today, 11:59 PM", "Wednesday, 11:59 PM", "Dec 3, 2026") as local
+    "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM"; "" when it can't be read. `group` (the heading) settles weekdays."""
+    t = (text or "").strip().lower()
+    if not t or t.startswith("posted"):
+        return ""
+    t = re.sub(r"^due\s*:?\s*", "", t)
+    hm = re.search(r"(\d{1,2}):(\d{2})\s*([ap])\.?m", t)
+    day = None
+    if t.startswith("today"):
+        day = today
+    elif t.startswith("tomorrow"):
+        day = today + dt.timedelta(days=1)
+    elif t.startswith("yesterday"):
+        day = today - dt.timedelta(days=1)
+    m = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:,\s*(\d{4}))?", t)
+    if day is None and m:
+        y = int(m[3]) if m[3] else today.year
+        try:
+            day = dt.date(y, MONTHS[m[1]], int(m[2]))
+        except ValueError:
+            return ""
+        if not m[3] and (day - today).days < -180:          # "Jan 5" seen in December is next year
+            day = dt.date(y + 1, day.month, day.day)
+    if day is None:
+        wd = next((i for i, d in enumerate(DAYS) if t.startswith(d[:3])), None)
+        if wd is None:
+            return ""
+        delta = (wd - today.weekday()) % 7
+        if any(w in (group or "").lower() for w in ("last", "earlier", "missing")):
+            delta = -((today.weekday() - wd) % 7)
+        elif "next" in (group or "").lower() and delta == 0:
+            delta = 7
+        day = today + dt.timedelta(days=delta)
+    if hm:
+        h = int(hm[1]) % 12 + (12 if hm[3] == "p" else 0)
+        return f"{day.isoformat()}T{h:02d}:{int(hm[2]):02d}"
+    return day.isoformat()
 
 
 def due_of(cw: dict, tz: str = "UTC") -> dict:
@@ -137,6 +207,7 @@ class Classroom:
         self._access: dict[str, tuple[str, float, str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._web_courses: dict[str, tuple[float, list[dict]]] = {}
+        self._lists: dict[str, tuple[float, list[dict]]] = {}
 
     @property
     def cfg(self):
@@ -538,9 +609,15 @@ class Classroom:
 
     async def web_page(self, acc: ClassroomAccount, path: str, expand: bool = False) -> dict:
         """A classroom.google.com page as {url, title, text, links} through the built-in browser."""
+        page = await self._web_read(acc, path, expand)
+        links = [x for x in page.get("links") or [] if isinstance(x, dict) and WEB_LINK.match(str(x.get("href", "")))]
+        return {"url": str(page.get("url", ""))[:600], "title": _text(page.get("title"), 300),
+                "text": _text(page.get("text"), 40_000), "links": links[:300]}
+
+    async def _web_read(self, acc: ClassroomAccount, path: str, expand: bool = False, script: str | None = None) -> dict:
         url = path if path.startswith("https://") else WEB + path
         try:
-            page = await self.browser().read(url, expand)
+            page = await self.browser().read(url, expand, **({"script": script} if script else {}))
         except BrowserError as e:
             if "not signed in" in str(e):
                 acc.error = "the built-in browser is signed out of Google"
@@ -554,9 +631,99 @@ class Classroom:
             acc.error = ""
             self.engine.store.save()
         acc.last_used = self.clock()
-        links = [x for x in page.get("links") or [] if isinstance(x, dict) and WEB_LINK.match(str(x.get("href", "")))]
-        return {"url": str(page.get("url", ""))[:600], "title": _text(page.get("title"), 300),
-                "text": _text(page.get("text"), 40_000), "links": links[:300]}
+        return page
+
+    # -- structured assignments (the REST API, /v1/classroom) ------------------------------------------------
+    def _today(self) -> dt.date:
+        try:
+            return dt.datetime.fromtimestamp(self.clock(), ZoneInfo(self.tz)).date()
+        except Exception:
+            return dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc).date()
+
+    async def assignments(self, acc: ClassroomAccount, states: tuple[str, ...] = STATES) -> list[dict]:
+        """Every assignment in the given states: {ref, course_id, assignment_id, course, title, due, due_text,
+        state, url}. ref = "<course id>/<assignment id>" (API numbers), the same for both kinds of account."""
+        states = tuple(s for s in STATES if s in states) or STATES
+        key = acc.id + ":" + ",".join(states)
+        have = self._lists.get(key)
+        if have and self.clock() - have[0] < LIST_TTL:
+            return have[1]
+        out = await (self._web_assignments(acc, states) if acc.kind == "browser" else self._api_assignments(acc, states))
+        self._lists[key] = (self.clock(), out)
+        return out
+
+    async def _web_assignments(self, acc: ClassroomAccount, states: tuple[str, ...]) -> list[dict]:
+        today = self._today()
+        found: dict[str, dict] = {}
+        rank = {"assigned": 0, "missing": 1, "turned_in": 2}
+        for state in states:
+            page = await self._web_read(acc, f"/a/{TODO_VIEW[state]}/all?hl=en", expand=True, script=TODO)
+            for it in page.get("items") or []:
+                m = WORK_URL.search(str(it.get("href", "")))
+                ps = [str(x) for x in it.get("ps") or []]
+                if not m or not ps:
+                    continue
+                ref = f"{canon(m[1])}/{canon(m[2])}"
+                due_text = ps[2] if len(ps) > 2 and not ps[2].lower().startswith("posted") else ""
+                row = {"ref": ref, "course_id": canon(m[1]), "assignment_id": canon(m[2]), "title": _text(ps[0], 300),
+                       "course": _text(ps[1] if len(ps) > 1 else "", 200), "due_text": _text(due_text, 100),
+                       "due": parse_due(due_text, str(it.get("group", "")), today), "state": state,
+                       "group": _text(it.get("group"), 80),
+                       "url": f"https://classroom.google.com/c/{m[1]}/a/{m[2]}/details"}
+                if ref not in found or rank[state] > rank[found[ref]["state"]]:
+                    found[ref] = row
+        return list(found.values())
+
+    async def _api_assignments(self, acc: ClassroomAccount, states: tuple[str, ...]) -> list[dict]:
+        now = self.clock()
+        out: list[dict] = []
+        sem = asyncio.Semaphore(PARALLEL)
+
+        async def one(c):
+            async with sem:
+                cws = (await self.coursework(acc, c["id"], 100)).get("courseWork") or []
+                subs = await self.my_submissions(acc, c["id"])
+            for cw in cws:
+                if not isinstance(cw, dict) or cw.get("workType") not in ("ASSIGNMENT", "SHORT_ANSWER_QUESTION",
+                                                                          "MULTIPLE_CHOICE_QUESTION"):
+                    continue
+                s = subs.get(str(cw.get("id")))
+                if s is None:
+                    continue                                   # not assigned to this student
+                d = due_of(cw, self.tz)
+                done = s.get("state") in ("TURNED_IN", "RETURNED")
+                state = "turned_in" if done else ("missing" if d and d["_ts"] < now else "assigned")
+                if state in states:
+                    out.append({"ref": f"{c['id']}/{cw.get('id')}", "course_id": str(c["id"]),
+                                "assignment_id": str(cw.get("id")), "title": _text(cw.get("title"), 300),
+                                "course": c["name"], "due_text": d.get("due_local", ""),
+                                "due": d.get("due_local", "").replace(" ", "T"), "state": state, "group": "",
+                                "url": cw.get("alternateLink", "")})
+        await asyncio.gather(*(one(c) for c in await self.courses(acc)))
+        return out
+
+    async def assignment_state(self, acc: ClassroomAccount, course_id: str, assignment_id: str) -> dict:
+        """One assignment's state, read live: {ref, title, state: turned_in | assigned | missing | unknown}."""
+        cid, aid = canon(_cid(course_id)), canon(_cid(assignment_id))
+        ref = f"{cid}/{aid}"
+        if acc.kind == "browser":
+            web = lambda v: base64.urlsafe_b64encode(v.encode()).decode().rstrip("=") if v.isdigit() else v
+            page = await self._web_read(acc, f"/c/{web(cid)}/a/{web(aid)}/details?hl=en", script=STATUS)
+            btns = [str(b).strip().lower() for b in page.get("buttons") or []]
+            if any(b in ("unsubmit", "resubmit", "undo turn in", "unsubmit assignment") for b in btns):
+                state = "turned_in"
+            elif any(b in ("turn in", "mark as done", "hand in", "submit") for b in btns):
+                state = "assigned"
+            else:
+                state = "unknown"
+            return {"ref": ref, "title": _text(page.get("title"), 300), "state": state}
+        cw = await self.api(acc, f"/courses/{cid}/courseWork/{aid}")
+        s = (await self.my_submissions(acc, cid, aid)).get(aid) or {}
+        d = due_of(cw, self.tz)
+        done = s.get("state") in ("TURNED_IN", "RETURNED")
+        state = "turned_in" if done else ("missing" if d and d["_ts"] < self.clock() else
+                                          ("assigned" if s else "unknown"))
+        return {"ref": ref, "title": _text(cw.get("title"), 300), "state": state}
 
     async def web_courses(self, acc: ClassroomAccount, archived: bool = False) -> list[dict]:
         key = acc.id + ("+a" if archived else "")
@@ -788,5 +955,19 @@ def define_tools(tool, server) -> None:
             raise ClassroomError("give a https://classroom.google.com/ address")
         return page(acc, await c.web_page(acc, url))
 
+    @ctool("classroom_assignments", "Assignments as data, for linking and checking: ref ('<course id>/<assignment id>', "
+           "what Calendula's classroom_ref takes), course, title, due (local 'YYYY-MM-DD[THH:MM]' when known), state "
+           "(assigned = not turned in yet, missing = past due, turned_in), url. Works the same for both kinds of "
+           "account; reading the website takes ~20 s (cached 2 min).",
+           _obj({"account": ACC, "state": {**S, "description": "comma-separated: assigned, missing, turned_in "
+                                                               "(default all)"}}))
+    async def assignments(tok, account: str = "", state: str = ""):
+        c = cr()
+        acc = c.pick(tok, account)
+        want = tuple(s.strip() for s in str(state).split(",") if s.strip()) or STATES
+        if any(s not in STATES for s in want):
+            raise ClassroomError(f"state: any of {', '.join(STATES)}")
+        return {"account": acc.email, "timezone": c.tz, "assignments": await c.assignments(acc, want)}
+
     _ = (list_accounts, list_courses, upcoming, list_coursework, get_coursework, list_announcements, list_materials,
-         list_teachers, open_page)
+         list_teachers, open_page, assignments)

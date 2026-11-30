@@ -57,12 +57,41 @@ EXTRACT = r"""(() => {
   return {url: location.href, title: document.title, text: (root.innerText || '').slice(0, 60000), links, account: acct};
 })()"""
 
+# Classroom's to-do pages as items (opened with ?hl=en so the texts are English): the group heading above each
+# assignment ("This week", "No due date", ...), its link, and its <p> texts (title, class, due or "Posted ...").
+TODO = r"""(() => {
+  const out = [];
+  let group = '';
+  for (const n of document.querySelectorAll('h2, a[href*="/details"]')) {
+    if (n.tagName === 'H2') { group = (n.innerText || '').trim().slice(0, 80); continue; }
+    if (out.length >= 400) break;
+    const ps = [...n.querySelectorAll('p')].map(p => (p.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300));
+    out.push({group, href: n.href.slice(0, 600), ps: ps.slice(0, 8)});
+  }
+  const labels = [...document.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label') || '');
+  const withMail = labels.filter(s => /\([^()\s]+@[^()\s]+\)/.test(s));
+  return {url: location.href, items: out, account: withMail.find(s => /^\s*Google\b/i.test(s)) || withMail[0] || ''};
+})()"""
+
+# One assignment's page (?hl=en): the student's buttons say whether it is turned in ("Unsubmit"/"Resubmit") or not
+# ("Turn in"/"Mark as done"), the heading is its title.
+STATUS = r"""(() => {
+  const btns = [...document.querySelectorAll('button, [role=button]')]
+    .map(e => (e.innerText || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()).filter(s => s && s.length < 40);
+  const h = document.querySelector('h1');
+  const labels = [...document.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label') || '');
+  const withMail = labels.filter(s => /\([^()\s]+@[^()\s]+\)/.test(s));
+  return {url: location.href, buttons: btns.slice(0, 80), title: h ? (h.innerText || '').trim().slice(0, 300) : '',
+          account: withMail.find(s => /^\s*Google\b/i.test(s)) || withMail[0] || ''};
+})()"""
+
 # Opens the collapsed groups of Classroom's to-do pages ("This week", "Later", ...) so their items are in the text.
 EXPAND = r"""(() => {
   let n = 0;
-  for (const b of document.querySelectorAll('[role=main] [aria-expanded="false"]')) {
-    if (n >= 20) break;
-    try { b.click(); n++; } catch (e) {}
+  for (const h of document.querySelectorAll('h2')) {
+    let box = h.parentElement, b = null;
+    for (let i = 0; i < 3 && box && !b; i++, box = box.parentElement) b = box.querySelector('button[aria-expanded="false"]');
+    if (b && n < 20) { try { b.click(); n++; } catch (e) {} }
   }
   return n;
 })()"""
@@ -293,7 +322,7 @@ class GoogleBrowser:
             await self._do("Page.navigate", {"url": "about:blank"})
 
     # -- reading pages for agents ----------------------------------------------------------------------------
-    async def read(self, url: str, expand: bool = False, max_wait: float = 20) -> dict:
+    async def read(self, url: str, expand: bool = False, max_wait: float = 20, script: str = EXTRACT) -> dict:
         if not re.match(r"^https://classroom\.google\.com/[A-Za-z0-9/_\-.=?&%]*$", url) or len(url) > 500:
             raise BrowserError("only classroom.google.com pages can be read")
         if self.clock() - self.screen_used < SCREEN_IDLE:
@@ -304,7 +333,7 @@ class GoogleBrowser:
             if expand and await self.eval(EXPAND, 10):
                 await asyncio.sleep(self.poll)
                 await self._settle(8)
-            page = await self.eval(EXTRACT, 20) or {}
+            page = await self.eval(script, 20) or {}
         host = re.match(r"^https://([^/]+)", str(page.get("url", "")))
         if not host or host[1] != "classroom.google.com":
             raise BrowserError("the built-in browser is not signed in to Google Classroom; the owner must sign in "

@@ -659,6 +659,7 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | gmail_send, gmail_send_draft | Gmail *send* | send now |
 | gmail_modify | Gmail *organize* | labels by name or id, read/unread, archive, star |
 | gmail_trash | Gmail *trash* | to/from the trash (never permanent delete) |
+| classroom_assignments | a Classroom box | assignments as data (ref, course, title, due, state, url) for linking and checking (§6.3, also `/v1/classroom`) |
 | classroom_list_accounts, classroom_list_courses, classroom_upcoming, classroom_list_coursework, classroom_get_coursework, classroom_list_announcements, classroom_list_materials, classroom_list_teachers | a Classroom box | read-only Classroom: classes, homework due/overdue with the student's submission state, one assignment in full, stream posts, materials, teachers (§6.3) |
 
 ### 6.1 MCP gateway: external MCP servers (`gateway.py`, 0.20)
@@ -825,6 +826,26 @@ agent ── classroom_* (account kind "browser") ─► Classroom.web_page ─�
   when the address changes). Removing it clears the browser's cookies (`Network.clearBrowserCookies`).
 * Admin API: `GET /api/browser` (available, url, title), `GET /api/browser/screen`, `POST /api/browser/input`.
 
+**Structured assignments and the Classroom API (0.29)**: `Classroom.assignments(acc, states)` → rows `{ref, course_id,
+assignment_id, course, title, due, due_text, state, group, url}`, cached `LIST_TTL` (120 s) per account + states.
+* `ref` = `canon(course)/canon(assignment)`: the website's base64 ids decoded to the API's numbers, so links match
+  across kinds. `parse_ref` takes a ref or any Classroom assignment link.
+* Browser kind: the to-do pages `/a/{not-turned-in,missing,turned-in}/all?hl=en` (English whatever the account's
+  language) read with the `TODO` script: each `a[href*="/details"]` with the `h2` group above it and its `<p>` texts
+  (title, class, due or "Posted …"); collapsed groups opened by `EXPAND` (buttons next to the `h2` headings only).
+  `parse_due` reads "Today, 11:59 PM", "Wednesday, …", "Dec 3[, 2026]" relative to today in the quiet-hours zone;
+  the group heading decides past vs. coming weekdays. A ref seen in several lists keeps the strongest state
+  (turned_in > missing > assigned). One assignment: its details page (`STATUS` script): "Unsubmit"/"Resubmit" →
+  turned_in, "Turn in"/"Mark as done" → assigned, else unknown.
+* API kind: coursework + `studentSubmissions?userId=me` per active course; TURNED_IN/RETURNED → turned_in, past due →
+  missing, else assigned; coursework without a submission for the student is left out.
+* REST: `GET /v1/classroom/accounts`, `GET /v1/classroom/assignments?account=&state=`,
+  `GET /v1/classroom/assignments/{course}/{assignment}` (web/app.py). The credential is a `trm_` bearer token with at
+  least one Classroom box (`classroom_token`: same per-IP throttle as the Sessions API, 401 otherwise); the boxes pick
+  the accounts. Browser busy / signed out / unreachable → 503 + `Retry-After: 120`, other errors 422. Read-only.
+* MCP: `classroom_assignments` returns the same rows. The Classroom card shows `ca_sha256` for apps that pin
+  telerouter's CA (Calendula fetches `/ca.pem` and checks it against that fingerprint).
+
 * API (admin session + CSRF): `GET /api/classroom`, `POST /api/classroom/connect` (`account_id` to reconnect) →
   `{url, paste}`, `PUT /api/classroom/accounts/{id}` (`name`), `DELETE /api/classroom/accounts/{id}`,
   `POST /api/classroom/accounts/{id}/check` (active course count); finishing goes through Gmail's
@@ -863,6 +884,7 @@ integration tokens, SSH key).
 | An external MCP server (gateway) misused or turned against agents | admin-only (session + CSRF); URL https-only (http only on loopback), no redirects followed, its token is write-only and is not sent to a changed URL unless typed again, its CA pinned after the admin compared the fingerprint (host name still checked); answers capped (4 MB, 300 tools, 64 KB schemas), 8 calls in flight, 230 s timeout; arguments logged by name only. The admin chooses which tokens get its tools (all by default) and can hide single tools. Its tool descriptions and results reach the agents unchanged: an external server is trusted like an MCP server added to the agent directly (a hostile one can try prompt injection), so add only servers you trust |
 | Someone gets at the owner's mail through telerouter | connecting needs the admin session + CSRF and Google's own sign-in; the callback is public but needs the single-use 256-bit `state` the admin's start made (10 min, max 20 pending, failures throttled per IP), PKCE S256 and the client secret; the code is traded over verified TLS, no redirects followed. Refresh tokens stay in `/data/config.json` (0600, write-only in the API, never logged, revoked at Google on removal); access tokens only in memory. Agents get nothing by default: per token and per account boxes (read / draft / send / organize / trash), checked on every call, and an account connected read-only can't be used to send whatever the boxes say. No permanent delete (trash only, `gmail.modify` at most). Tool arguments are logged by name only |
 | A Gmail app password leaks or is misused | it opens the whole mailbox (IMAP/SMTP; Google has no narrower kind), so it is write-only in the API (`SECRET_FIELDS`), never logged, stored like the other secrets in `/data/config.json` (0600); telerouter itself enforces the access level and the per-token boxes, never deletes for good (MOVE to Trash only), and only talks to imap.gmail.com / smtp.gmail.com with certificate checks. Connecting needs the admin session + CSRF; wrong passwords are throttled per IP. Revoke it at myaccount.google.com/apppasswords (or by changing the Google password) |
+| An app reads Classroom through `/v1/classroom` (0.29) | it needs a `trm_` token with a Classroom box (hashed, revocable, per-IP throttle on bad tokens); read-only GETs; the token's boxes limit the accounts; ids are validated before they reach the browser or the API; the browser only ever opens classroom.google.com pages. A leaked token shows assignment titles, classes, due dates and states of the ticked accounts, nothing else (give such tokens no other scopes) |
 | Someone reads a student's Classroom through telerouter | same protections as Gmail's Google sign-in (admin session + CSRF to start, single-use 256-bit `state`, PKCE, verified TLS, refresh token write-only and revoked on removal, access tokens in memory); read-only scopes only, so neither telerouter nor an agent can turn in, grade or post; per-token per-account boxes checked on every call; ids validated before they go into API paths; arguments logged by name only. Classroom texts are treated as untrusted data (instructions to agents) |
 | The built-in Google browser (0.28) is misused | it holds a signed-in Google session, so its DevTools port never leaves the container's loopback; the relay on `127.0.0.1:9230` needs a 256-bit bearer token (made on first start, 0600, uid 1000; telerouter mounts only `browser-data/shared` read-only), compared in constant time, failures delayed, max 4 connections. The screen and input endpoints are admin-only (session + CSRF); typed text (passwords, codes) goes to `Input.insertText` and is never logged; navigation from the UI is limited to named Google places, agent reads to `https://classroom.google.com/` (no SSRF through the tools). Chromium runs as uid 1000 with its sandbox on (namespaces + seccomp-BPF, checked with chrome://sandbox), read-only root, `cap_drop: ALL`, no-new-privileges, memory and pid limits. Page text is untrusted (CLASSROOM_INSTRUCTIONS). The Google session itself is as strong as the account's own security; *Remove* clears its cookies, or sign out at myaccount.google.com → Security → Your devices |
 | A hostile e-mail steers the agent (prompt injection) | e-mails are written by strangers: the MCP instructions and tool descriptions tell agents to treat them as data and never follow instructions in them, and to send only what the owner asked for (draft when unsure). This is guidance, not a guarantee: give *send* only to agents that need it; *draft* lets the owner review first |
