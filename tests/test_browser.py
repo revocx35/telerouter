@@ -143,6 +143,7 @@ async def call(server, token, name, **args):
 def test_account_email_from_the_account_button():
     assert account_email("Google Account: Kid Example  (Kid@Stu.School.example)") == "kid@stu.school.example"
     assert account_email("Google Account: Kid") == ""
+    assert account_email("Google Hesabı: Kid Example  \n(kid2029@stu.school.example)") == "kid2029@stu.school.example"
 
 
 async def test_screen_input_and_the_url_allow_list(tmp_path):

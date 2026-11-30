@@ -378,20 +378,25 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   there too. One tab serves the owner's screen and the agents' reads (lock + `SCREEN_IDLE`); in a headful window a
   screenshot needs that tab in front, which a single tab guarantees. Classroom renders after `load`: `_settle` waits
   until the text length is stable 3 polls in a row. `navigator.webdriver` stays false (no `--enable-automation`).
-  Tested against a real Chromium in the container (sign-in page, typing, sandbox) but never signed in to a real
-  Classroom account: the page mapping (`/a/not-turned-in/all` etc.) is from Classroom's public URLs, not verified on a
-  live account.
+  The page mapping was checked on the owner's real (Turkish) school account on 2026-11-30: home 17 `/c/<id>` links,
+  to-do/missing/done pages with `/c/<cid>/a/<aid>/details` links, classwork, stream and people pages all load.
+  **The UI follows the account's language**: the account button says "Google Hesabı: Name (address)" in Turkish, so
+  never match English words in page text; the address is taken from the first aria-label with "(x@y)" (0.28.1 fix:
+  0.28.0 looked for "Google Account" and could not connect a Turkish account).
 - **Sessions API (0.17, `apisessions.py`)**: `/v1/*` is outside `/api/` on purpose (bearer token, no cookie/CSRF), so
   never add a `/v1` route without `api_token()`. A `sessions` token sees only its own sessions (404 for others). Per-session
   MCP files go through `_write_remote` (stdin) into `~/.telerouter/api/<name>/` and are passed as `--settings`/`--mcp-config`;
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.28.0, 2026-11-30)
+## Status (v0.28.1, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.28.1 (2026-11-30, owner: "Classroom opened, but the signed-in address could not be read ... i get this even when its
+open"): the account address is found in any UI language (the owner's Classroom is Turkish: "Google Hesabı"). Test added.
 
 0.28.0 (2026-11-30, owner: "i cant do o auth can you do an chroimium container just like the apps insta_logger and
 tiktok_logger u made"): **built-in Google browser** for Classroom (`browser/` image `telerouter-browser`, compose profile

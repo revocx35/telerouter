@@ -51,7 +51,9 @@ EXTRACT = r"""(() => {
     if (links.length >= 400) break;
   }
   const labels = [...document.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label') || '');
-  const acct = labels.find(s => /Google Account/i.test(s) && /@/.test(s)) || '';
+  // the account button: "Google Account: Name (address)", in the page's language ("Google Hesabı: ...")
+  const withMail = labels.filter(s => /\([^()\s]+@[^()\s]+\)/.test(s));
+  const acct = withMail.find(s => /^\s*Google\b/i.test(s)) || withMail[0] || '';
   return {url: location.href, title: document.title, text: (root.innerText || '').slice(0, 60000), links, account: acct};
 })()"""
 
