@@ -55,6 +55,9 @@ def token() -> str:
     return f.read_text().strip()
 
 
+RUNNING: dict[str, asyncio.subprocess.Process] = {}
+
+
 async def supervise(name: str, argv, env: dict, ready=None) -> None:
     """Runs a process forever, restarting it (with a growing pause) when it exits. `argv` may be a function (called
     before every start)."""
@@ -65,6 +68,7 @@ async def supervise(name: str, argv, env: dict, ready=None) -> None:
         proc = await asyncio.create_subprocess_exec(*(argv() if callable(argv) else argv), env=env, stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.DEVNULL,
                                                     stderr=asyncio.subprocess.DEVNULL)
+        RUNNING[name] = proc
         log.info("%s started (pid %s)", name, proc.pid)
         started = asyncio.get_running_loop().time()
         code = await proc.wait()
@@ -173,8 +177,25 @@ async def main() -> None:
                      ping_interval=30, server_header=None):
         log.info("relay on :%d (screen %dx%d)", LISTEN, w, h)
         await stop.wait()
+    # Shut Chromium down cleanly before the container stops: Google rotates its sign-in cookies often, and a killed
+    # Chromium loses the newest ones (unflushed), which ends the Google session ("choose an account" after a restart).
     for t in tasks:
         t.cancel()
+    await shutdown()
+
+
+async def shutdown() -> None:
+    for name in ("chromium", "Xvfb"):
+        proc = RUNNING.get(name)
+        if proc is None or proc.returncode is not None:
+            continue
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 20)
+            log.info("%s stopped cleanly", name)
+        except TimeoutError:
+            proc.kill()
+            log.warning("%s did not stop in 20 s; killed", name)
 
 
 if __name__ == "__main__":

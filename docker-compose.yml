@@ -58,6 +58,7 @@ services:
     ports: ["127.0.0.1:9230:9230"]
     mem_limit: ${BROWSER_MEM_LIMIT:-1500m}
     pids_limit: 1024
+    stop_grace_period: 40s       # Chromium closes cleanly (keeps the Google sign-in's newest cookies)
 
   # Speech services: reachable only from this host (127.0.0.1), never from the network.
   whisper:

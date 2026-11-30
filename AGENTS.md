@@ -381,6 +381,10 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   there too. One tab serves the owner's screen and the agents' reads (lock + `SCREEN_IDLE`); in a headful window a
   screenshot needs that tab in front, which a single tab guarantees. Classroom renders after `load`: `_settle` waits
   until the text length is stable 3 polls in a row. `navigator.webdriver` stays false (no `--enable-automation`).
+  **Stop Chromium cleanly** (relay `shutdown()`: SIGTERM, wait up to 20 s; compose `stop_grace_period: 40s`): on
+  2026-11-30 the owner's Google session ended ("choose an account") after a container restart, most likely because a
+  killed Chromium lost Google's newest rotated sign-in cookies. A new sign-in may still be needed now and then (school
+  accounts can have session limits): reads then fail with "not signed in" and the account shows the error.
   The page mapping was checked on the owner's real (Turkish) school account on 2026-11-30: home 17 `/c/<id>` links,
   to-do/missing/done pages with `/c/<cid>/a/<aid>/details` links, classwork, stream and people pages all load.
   **The UI follows the account's language**: the account button says "Google Hesabı: Name (address)" in Turkish, so
@@ -392,11 +396,14 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.29.0, 2026-11-30)
+## Status (v0.29.1, 2026-11-30)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.29.1 (2026-11-30): the browser container stops Chromium cleanly (SIGTERM + wait, `stop_grace_period: 40s`) after the
+owner's Google session was lost on a restart.
 
 0.29.0 (2026-11-30, owner: "can you also add an clasroom api and also add clasroom connection to calendular ... the
 agent can tie an homework task to an homework so when i actualy finish and submit it that task autmaticly gets marked
