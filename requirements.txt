@@ -12,3 +12,4 @@ cryptography==50.0.2
 httpx==0.28.1
 qrcode==8.2
 tzdata==2026.5
+pypdfium2==5.15.2

@@ -69,6 +69,12 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - Data reads of Classroom (`TODO`, `STATUS` scripts) must go through `GoogleBrowser._until` with a `READY` check, not
   `_settle` alone: Classroom draws its menus first and fetches lists afterwards, so a page whose text stopped
   changing can still have an empty or partial list (0.31.2 fix). A new data script needs its own `READY` entry.
+- Homework attachments (0.32): `classroom_read_attachment` only opens links listed on the Classroom page it names
+  (DETAILS script); keep it that way (prompt-injected agents must not download arbitrary URLs). Drive/Docs go through
+  `GoogleBrowser.fetch` (host allow-list `FETCH_URL`, the browser's sign-in), everything else through
+  `Classroom.public_get` (no cookies, public addresses only, re-checked per redirect). File parsing is `docread.py`:
+  PDFium (`pypdfium2`, needs a thread lock), no Pillow (`png_gray` writes the PNGs). Pictures are returned as
+  `_images` and become MCP image content in `McpServer`; never put the bytes into the JSON.
 - Classroom refs are always `canon(course)/canon(assignment)` (API numbers): never hand out the website's base64 ids,
   or Calendula links made through the other kind of account stop matching. Parse Classroom pages only with `?hl=en`
   (`TODO`/`STATUS` scripts): the owner's UI is Turkish.
@@ -411,11 +417,16 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.31.2, 2026-11-30)
+## Status (v0.32.0, 2026-12-01)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.32.0 (2026-12-01, owner: "add view homework details support so links added to homeworks homework attachments and
+pdfs can be vieved by the agent"): `classroom_read_attachment` + numbered `attachments` in `classroom_get_coursework`
+(ARCHITECTURE §6.3); MCP image content; `read()` loads a stuck page once more. 10 new tests (357). Live on the owner's
+account: Google Docs, Slides, Forms, Word, PDFs (text + page pictures) and Drive images all read.
 
 0.31.2 (2026-11-30, owner: "even tough i finished my geopgraphy homework due today it still shows its deadline on the
 day"): Classroom's to-do lists and an assignment's status are read only once Classroom has drawn them

@@ -8,6 +8,7 @@ trm_...`; the token's scopes and contact/speaker lists limit what its tools see 
 from __future__ import annotations
 
 import asyncio
+import base64
 import difflib
 import json
 import re
@@ -774,8 +775,15 @@ class McpServer:
                 log.info("MCP %s by '%s': %s", name, tok.name, _brief(args))
             try:
                 result = await asyncio.wait_for(t.fn(tok, **args), 240)
-                return _ok(mid, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
-                                 "structuredContent": result, "isError": False})
+                images = result.pop("_images", None) if isinstance(result, dict) else None
+                content = [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
+                for im in images or []:                     # pictures (classroom_read_attachment): image content
+                    content.append({"type": "image", "data": base64.b64encode(im["data"]).decode(),
+                                    "mimeType": im["mimeType"]})
+                if images:
+                    result["images"] = len(images)
+                    content[0]["text"] = json.dumps(result, ensure_ascii=False)
+                return _ok(mid, {"content": content, "structuredContent": result, "isError": False})
             except (ToolError, CallError) as ex:
                 return _ok(mid, {"content": [{"type": "text", "text": str(ex)}], "isError": True})
             except TimeoutError:

@@ -392,6 +392,8 @@ There are two ways to connect; both give the same tools and boxes.
   school account (the password, 2-step codes and the school's own sign-in page all work; tap the picture to click, type
   in the box under it), wait until Classroom shows your classes and press *Done: connect*. Agents then read the
   Classroom website through that browser and get each page as text + links (`classroom_open_page` follows a link).
+  `classroom_read_attachment` opens a homework's attachments for the agent: PDFs (page pictures for scans), Word and
+  PowerPoint files, Google Docs/Sheets/Slides/Forms, photos of worksheets and linked web pages.
   Turn the container on once:
 
   ```bash

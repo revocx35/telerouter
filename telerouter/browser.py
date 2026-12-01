@@ -26,6 +26,7 @@ DEFAULT_URL = "ws://127.0.0.1:9230/cdp"
 DEFAULT_TOKEN_FILE = "/browser/token"
 MAX_MSG = 64 * 1024 * 1024
 SCREEN_IDLE = 90             # seconds after the owner's last screen action before agents may read again
+FETCH_URL = re.compile(r"^https://(docs\.google\.com|drive\.google\.com|forms\.gle)/[^\s#]*$")
 SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fclassroom.google.com%2Fu%2F0%2Fh"
 PLACES = {"signin": SIGNIN_URL, "classroom": "https://classroom.google.com/u/0/h",
           "account": "https://myaccount.google.com/"}
@@ -56,6 +57,30 @@ EXTRACT = r"""(() => {
   const acct = withMail.find(s => /^\s*Google\b/i.test(s)) || withMail[0] || '';
   return {url: location.href, title: document.title, text: (root.innerText || '').slice(0, 60000), links, account: acct};
 })()"""
+
+# An assignment's (or material's) page: EXTRACT plus its attachments. Classroom labels them "Attachment: <Type>: <name>"
+# (in the page's language); the student's own work is the copy in the side panel ("Your work", <aside>), the teacher's
+# materials are in the main column. Links back into Classroom and Google's own menus are not attachments.
+DETAILS = r"""(() => {
+  const base = EXTRACT_FN();
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const skip = /^https:\/\/(classroom\.google\.com|accounts\.google\.com|myaccount\.google\.com|support\.google\.com|policies\.google\.com|www\.google\.com\/intl|gsuite\.google\.com|workspace\.google\.com)\b/;
+  const mine = new Set([...document.querySelectorAll('aside a[href]')].map(a => a.href));
+  const seen = new Set();
+  const items = [];
+  for (const a of document.querySelectorAll('[role=main] a[href], aside a[href]')) {
+    const href = a.href;
+    if (!/^https:\/\//.test(href) || skip.test(href) || seen.has(href)) continue;
+    seen.add(href);
+    const label = clean(a.getAttribute('aria-label'));
+    const lines = (a.innerText || '').split('\n').map(clean).filter(Boolean);
+    items.push({label: label.slice(0, 300), text: lines.slice(0, 3).join(' | ').slice(0, 300), href: href.slice(0, 800),
+                yours: mine.has(href)});
+    if (items.length >= 60) break;
+  }
+  base.attachments = items;
+  return base;
+})()""".replace("EXTRACT_FN()", EXTRACT)
 
 # Classroom's to-do pages as items (opened with ?hl=en so the texts are English): the group heading above each
 # assignment ("This week", "No due date", ...), its link, and its <p> texts (title, class, due or "Posted ...").
@@ -334,24 +359,83 @@ class GoogleBrowser:
         if self.clock() - self.screen_used < SCREEN_IDLE:
             raise BrowserError("the owner is using the browser's screen right now; try again in a minute or two")
         async with self.lock:
-            await self._do("Page.navigate", {"url": url}, 30)
-            await self._settle(max_wait)
-            check = READY.get(script)
-            if check is None:                      # free text for agents: the settled page is enough
-                if expand and await self.eval(EXPAND, 10):
-                    await asyncio.sleep(self.poll)
-                    await self._settle(8)
-                page = await self.eval(script, 20) or {}
-            else:                                  # data (to-do lists, a status): wait until the answer itself is there
-                page = await self._until(script, check, max_wait)
-                if expand and await self.eval(EXPAND, 10):
-                    await asyncio.sleep(self.poll)
-                    page = await self._until(script, check, 10, at_least=len(page.get("items") or []))
+            for attempt in (0, 1):
+                try:
+                    return await self._load(url, expand, max_wait, script)
+                except BrowserError as e:
+                    # Now and then (~1 load in 40) Chromium stops answering scripts on a freshly loaded Classroom
+                    # page; leaving the page for a blank one frees the tab, and the second load works.
+                    if "did not answer" not in str(e):
+                        raise
+                    log.warning("the browser's page stopped answering; loading it again")
+                    try:
+                        await self._do("Page.navigate", {"url": "about:blank"}, 10)
+                    except BrowserError:
+                        pass
+                    if attempt:
+                        raise
+        raise BrowserError("browser unavailable")
+
+    async def _load(self, url: str, expand: bool, max_wait: float, script: str) -> dict:
+        await self._do("Page.navigate", {"url": url}, 30)
+        await self._settle(max_wait)
+        check = READY.get(script)
+        if check is None:                      # free text for agents: the settled page is enough
+            if expand and await self.eval(EXPAND, 10):
+                await asyncio.sleep(self.poll)
+                await self._settle(8)
+            page = await self.eval(script, 20) or {}
+        else:                                  # data (to-do lists, a status): wait until the answer itself is there
+            page = await self._until(script, check, max_wait)
+            if expand and await self.eval(EXPAND, 10):
+                await asyncio.sleep(self.poll)
+                page = await self._until(script, check, 10, at_least=len(page.get("items") or []))
         host = re.match(r"^https://([^/]+)", str(page.get("url", "")))
         if not host or host[1] != "classroom.google.com":
             raise BrowserError("the built-in browser is not signed in to Google Classroom; the owner must sign in "
                                "again under MCP access → Google Classroom (built-in browser)")
         return page
+
+    # -- files behind the Google sign-in (homework attachments) ---------------------------------------------------
+    async def fetch(self, url: str, max_bytes: int = 25 * 1024 * 1024) -> tuple[int, dict, bytes]:
+        """Downloads a Google Drive / Docs file with the browser's Google sign-in (CDP Network.loadNetworkResource,
+        no navigation): (HTTP status, lower-case headers, body). Only docs.google.com and drive.google.com; Google
+        redirects to its own download hosts itself."""
+        if not FETCH_URL.match(url) or len(url) > 800:
+            raise BrowserError("only Google Drive and Docs files can be downloaded")
+        if self.clock() - self.screen_used < SCREEN_IDLE:
+            raise BrowserError("the owner is using the browser's screen right now; try again in a minute or two")
+        async with self.lock:
+            tree = await self._do("Page.getFrameTree")
+            fid = ((tree.get("frameTree") or {}).get("frame") or {}).get("id")
+            if not fid:
+                raise BrowserError("the browser has no page open")
+            res = (await self._do("Network.loadNetworkResource", {
+                "frameId": fid, "url": url, "options": {"disableCache": True, "includeCredentials": True}}, 60)
+                   ).get("resource") or {}
+            if not res.get("success"):
+                raise BrowserError(f"the download failed ({str(res.get('netErrorName') or 'error')[:60]})")
+            status = int(res.get("httpStatusCode") or 0)
+            headers = {str(k).lower(): str(v)[:500] for k, v in (res.get("headers") or {}).items()}
+            stream, chunks, size = res.get("stream"), [], 0
+            if stream:
+                try:
+                    while True:
+                        c = await self._do("IO.read", {"handle": stream, "size": 1 << 20}, 60)
+                        d = c.get("data") or ""
+                        b = base64.b64decode(d) if c.get("base64Encoded") else d.encode("utf-8")
+                        size += len(b)
+                        if size > max_bytes:
+                            raise BrowserError(f"the file is larger than {max_bytes // (1024 * 1024)} MB")
+                        chunks.append(b)
+                        if c.get("eof"):
+                            break
+                finally:
+                    try:
+                        await self._do("IO.close", {"handle": stream}, 10)
+                    except BrowserError:
+                        pass
+        return status, headers, b"".join(chunks)
 
     async def _until(self, script: str, check, max_wait: float, at_least: int = 0) -> dict:
         """Runs `script` until `check(page)` says the answer is real and the same 3 times in a row. Classroom draws

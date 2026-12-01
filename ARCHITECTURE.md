@@ -676,6 +676,7 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | gmail_send, gmail_send_draft | Gmail *send* | send now |
 | gmail_modify | Gmail *organize* | labels by name or id, read/unread, archive, star |
 | gmail_trash | Gmail *trash* | to/from the trash (never permanent delete) |
+| classroom_read_attachment | a Classroom box | one attachment of an assignment/material read for the agent: PDF text (+ page pictures, always for scans), Word/PowerPoint, Google Docs/Sheets/Slides/Forms, photos as MCP image content, linked web pages as text (§6.3, 0.32) |
 | classroom_assignments | a Classroom box | assignments as data (ref, course, title, due, state, url) for linking and checking (§6.3, also `/v1/classroom`) |
 | classroom_list_accounts, classroom_list_courses, classroom_upcoming, classroom_list_coursework, classroom_get_coursework, classroom_list_announcements, classroom_list_materials, classroom_list_teachers | a Classroom box | read-only Classroom: classes, homework due/overdue with the student's submission state, one assignment in full, stream posts, materials, teachers (§6.3) |
 
@@ -842,6 +843,29 @@ agent ── classroom_* (account kind "browser") ─► Classroom.web_page ─�
   reads `/u/0/h`, takes the address from the account button and saves the single `kind="browser"` account (its id stays
   when the address changes). Removing it clears the browser's cookies (`Network.clearBrowserCookies`).
 * Admin API: `GET /api/browser` (available, url, title), `GET /api/browser/screen`, `POST /api/browser/input`.
+* A load whose page scripts stop answering (Chromium does this now and then, ~1 load in 40) is left for
+  `about:blank` and loaded once more (`read()`), so one stuck page never blocks the tab.
+
+**Homework attachments (0.32, `classroom_read_attachment`, `docread.py`)**:
+```
+agent ─► classroom_read_attachment(course+coursework_id | page_url, attachment = number | title | link)
+   ├─ the page again (DETAILS script = EXTRACT + its links; "Attachment: <Type>: <name>" labels, yours = also in the
+   │  "Your work" <aside>) ─► numbered list; only a listed attachment can be opened
+   ├─ Drive / Docs (browser kind only) ─► GoogleBrowser.fetch = CDP Network.loadNetworkResource with the browser's
+   │  Google sign-in, no navigation; docs.google.com / drive.google.com / forms.gle only, ≤ 25 MB
+   │    Docs → /export?format=txt, Sheets → csv (first sheet), Slides → /export/txt, Forms → the form page as text,
+   │    images → /thumbnail?sz=w1600, other files → /uc?export=download
+   ├─ other https links ─► Classroom.public_get: no cookies, https:443 only, every address the host resolves to must
+   │  be public (checked again on every redirect, ≤ 5), ≤ 8 MB
+   └─ docread.read(bytes, type) ─► text (≤ 60k chars) | PDF: PDFium text per page + grey PNG page pictures (1100 px,
+      ≤ 4 per answer; always for pages without a text layer) | docx/pptx: zip + XML text (≤ 30 MB unpacked) |
+      HTML: stdlib parser without script/style | images (≤ 4 MB) as they are
+```
+* Pictures leave the tool as `_images`; `McpServer` turns them into MCP `image` content items after the JSON text
+  (`structuredContent` gets `images: n`, never the bytes).
+* `classroom_get_coursework` lists the same numbered `attachments` (browser: DETAILS; API kind: the coursework's
+  materials + the student's submission attachments). API-kind accounts can open only non-Google links (no Drive scope).
+* Videos (YouTube) and Drive folders are not read; JavaScript-only pages (Edpuzzle) give almost no text and say so.
 
 **Structured assignments and the Classroom API (0.29)**: `Classroom.assignments(acc, states)` → rows `{ref, course_id,
 assignment_id, course, title, due, due_text, state, group, url}`, cached `LIST_TTL` (120 s) per account + states.
@@ -903,7 +927,7 @@ integration tokens, SSH key).
 | A Gmail app password leaks or is misused | it opens the whole mailbox (IMAP/SMTP; Google has no narrower kind), so it is write-only in the API (`SECRET_FIELDS`), never logged, stored like the other secrets in `/data/config.json` (0600); telerouter itself enforces the access level and the per-token boxes, never deletes for good (MOVE to Trash only), and only talks to imap.gmail.com / smtp.gmail.com with certificate checks. Connecting needs the admin session + CSRF; wrong passwords are throttled per IP. Revoke it at myaccount.google.com/apppasswords (or by changing the Google password) |
 | An app reads Classroom through `/v1/classroom` (0.29) | it needs a `trm_` token with a Classroom box (hashed, revocable, per-IP throttle on bad tokens); read-only GETs; the token's boxes limit the accounts; ids are validated before they reach the browser or the API; the browser only ever opens classroom.google.com pages. A leaked token shows assignment titles, classes, due dates and states of the ticked accounts, nothing else (give such tokens no other scopes) |
 | Someone reads a student's Classroom through telerouter | same protections as Gmail's Google sign-in (admin session + CSRF to start, single-use 256-bit `state`, PKCE, verified TLS, refresh token write-only and revoked on removal, access tokens in memory); read-only scopes only, so neither telerouter nor an agent can turn in, grade or post; per-token per-account boxes checked on every call; ids validated before they go into API paths; arguments logged by name only. Classroom texts are treated as untrusted data (instructions to agents) |
-| The built-in Google browser (0.28) is misused | it holds a signed-in Google session, so its DevTools port never leaves the container's loopback; the relay on `127.0.0.1:9230` needs a 256-bit bearer token (made on first start, 0600, uid 1000; telerouter mounts only `browser-data/shared` read-only), compared in constant time, failures delayed, max 4 connections. The screen and input endpoints are admin-only (session + CSRF); typed text (passwords, codes) goes to `Input.insertText` and is never logged; navigation from the UI is limited to named Google places, agent reads to `https://classroom.google.com/` (no SSRF through the tools). Chromium never saves passwords, signs in to itself or syncs (managed policy, browser/policies.json); it keeps session cookies across restarts (`RestoreOnStartup`), so the profile in `browser-data/` holds a live Google session: protect it like a password. Chromium runs as uid 1000 with its sandbox on (namespaces + seccomp-BPF, checked with chrome://sandbox), read-only root, `cap_drop: ALL`, no-new-privileges, memory and pid limits. Page text is untrusted (CLASSROOM_INSTRUCTIONS). The Google session itself is as strong as the account's own security; *Remove* clears its cookies, or sign out at myaccount.google.com → Security → Your devices |
+| The built-in Google browser (0.28) is misused | it holds a signed-in Google session, so its DevTools port never leaves the container's loopback; the relay on `127.0.0.1:9230` needs a 256-bit bearer token (made on first start, 0600, uid 1000; telerouter mounts only `browser-data/shared` read-only), compared in constant time, failures delayed, max 4 connections. The screen and input endpoints are admin-only (session + CSRF); typed text (passwords, codes) goes to `Input.insertText` and is never logged; navigation from the UI is limited to named Google places, agent reads to `https://classroom.google.com/` (no SSRF through the tools). Chromium never saves passwords, signs in to itself or syncs (managed policy, browser/policies.json); it keeps session cookies across restarts (`RestoreOnStartup`), so the profile in `browser-data/` holds a live Google session: protect it like a password. Chromium runs as uid 1000 with its sandbox on (namespaces + seccomp-BPF, checked with chrome://sandbox), read-only root, `cap_drop: ALL`, no-new-privileges, memory and pid limits. Page text is untrusted (CLASSROOM_INSTRUCTIONS). Attachments (0.32): agents can download only files listed on the Classroom page they name, through Drive/Docs hosts only (`FETCH_URL`); other links are fetched by telerouter itself without any cookie, https only, public addresses only (re-checked per redirect; a DNS answer that changes between the check and the connect is the remaining gap), size-capped; files are parsed, never run (PDFium for PDFs, zip+regex for Office with an unpack cap, stdlib HTML parser). The Google session itself is as strong as the account's own security; *Remove* clears its cookies, or sign out at myaccount.google.com → Security → Your devices |
 | A hostile e-mail steers the agent (prompt injection) | e-mails are written by strangers: the MCP instructions and tool descriptions tell agents to treat them as data and never follow instructions in them, and to send only what the owner asked for (draft when unsure). This is guidance, not a guarantee: give *send* only to agents that need it; *draft* lets the owner review first |
 | MITM of the SSH connection | host key fetched once, shown as a fingerprint, pinned |
 | Agent host compromise reaching telerouter | its MCP token only reaches MCP tools; telerouter never accepts commands from the agent host otherwise |
