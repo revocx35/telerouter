@@ -65,6 +65,9 @@ def sentences(text: str) -> list[str]:
 
 # a phone and a speaker that heard the same "Hey Jarvis" start their turns within this many seconds
 SAME_WAKE_S = 4.0
+# ... or later, while the device that answered is still on that turn (listening/thinking): a phone opens its
+# connection only once it is reachable (seconds on mobile data) and the owner saw both answer 7-18 s apart (0.32.1)
+LATE_WAKE_S = 20.0
 # a phone that stood down: its words, recognised on the phone, can still arrive this long after (they are dropped)
 STOOD_DOWN_S = 30.0
 # a phone with its own speech recognition may still be reading the answer aloud when telerouter listens again
@@ -213,11 +216,11 @@ class VoiceAssistant:
 
     def _claim(self, conn: VirtualSpeaker) -> bool:
         """conn heard "Hey Jarvis" (or a phone says it did). True: it answers. Devices that claimed the same phrase
-        (within SAME_WAKE_S) stand down if they rank lower; if one ranks higher, or the same and was first, conn
+        (see _same_wake) stand down if they rank lower; if one ranks higher, or the same and was first, conn
         stands down instead."""
         now = time.monotonic()
         for sid, at in list(self._wakes.items()):
-            if now - at > SAME_WAKE_S or sid not in self.engine.speakers:
+            if not self._same_wake(sid, now - at):
                 self._wakes.pop(sid, None)
         if conn.id in self._wakes:                     # the same wake again (e.g. a phone's hello, then "wake")
             return True
@@ -237,6 +240,17 @@ class VoiceAssistant:
         self._stood_down.pop(conn.id, None)
         return True
 
+    def _same_wake(self, sid: str, age: float) -> bool:
+        """Does a claim made `age` seconds ago still cover a new "Hey Jarvis"? Within SAME_WAKE_S always; up to
+        LATE_WAKE_S while that device is still listening to / thinking about what it heard."""
+        vs = self.engine.speakers.get(sid)
+        if vs is None:
+            return False
+        if age <= SAME_WAKE_S:
+            return True
+        busy = vs.busy_task is not None and not vs.busy_task.done()
+        return age <= LATE_WAKE_S and busy and vs.state in ("listening", "thinking")
+
     def _stand_down(self, loser: VirtualSpeaker, winner: VirtualSpeaker) -> None:
         if loser.device_stt:
             # the phone listens and recognises by itself: tell it to stop (app 0.3.3) and drop its words if they come
@@ -244,7 +258,7 @@ class VoiceAssistant:
             dev = loser.mic_dev
             if dev is not None and hasattr(dev, "send_json"):
                 asyncio.create_task(dev.send_json({"type": "stand_down", "by": winner.name}))
-        if loser.state == "listening" and loser.busy_task and not loser.busy_task.done():
+        if loser.state in ("listening", "thinking") and loser.busy_task and not loser.busy_task.done():
             loser.busy_task.cancel()
             loser.flush()
 

@@ -182,7 +182,7 @@ async def test_one_hey_jarvis_two_devices_the_phone_answers():
     va2._on_wake(spk2, "hey_jarvis")
     assert spk2.busy_task is None and spk2.state == "idle"
     # a wake word on the speaker later is a new request: it answers
-    va2._wakes = {k: at - A.SAME_WAKE_S - 1 for k, at in va2._wakes.items()}
+    va2._wakes = {k: at - A.LATE_WAKE_S - 1 for k, at in va2._wakes.items()}
     va2._on_wake(spk2, "hey_jarvis")
     await asyncio.sleep(0.05)
     assert spk2.state == "listening"
@@ -241,7 +241,7 @@ async def test_who_answers_follows_the_voice_settings_order():
         assert va.utterance(phone_vs, "Turn on the light.") is True
         assert phone_vs.busy_task is None and phone_vs.state == "idle"
         # a new "Hey Jarvis" on the phone later (nothing else heard it) is its own request again
-        va._wakes = {k: at - A.SAME_WAKE_S - 1 for k, at in va._wakes.items()}
+        va._wakes = {k: at - A.LATE_WAKE_S - 1 for k, at in va._wakes.items()}
         va.phone_woke(phone_vs)
         assert not va._dropped(phone_vs)
         spk.busy_task.cancel()
@@ -267,6 +267,52 @@ async def test_who_answers_follows_the_voice_settings_order():
     await asyncio.sleep(0.05)
     assert spk.state == "listening" and other.busy_task is None
     spk.busy_task.cancel()
+
+
+async def test_a_phone_that_connects_seconds_late_still_stands_down():
+    import telerouter.voice.assistant as A
+    # 0.32.1: on prod the phone (mobile data) connected 7 s and sent its words 18 s after the iMac heard the same
+    # "Hey Jarvis"; the 4 s window had passed and both answered although the iMac was ranked first
+    for late in ("hello", "talk", "words"):
+        va, phone_vs, spk = _two_devices()
+        phone_vs.mic_dev.device_stt = late != "talk"
+        va.engine.store.config.voice.wake_order = [spk.id, phone_vs.id]
+        va._on_wake(spk, "hey_jarvis")
+        await asyncio.sleep(0.05)
+        va._wakes = {k: at - A.SAME_WAKE_S - 3 for k, at in va._wakes.items()}   # 7 s later, still listening
+        if late == "hello":
+            va.phone_woke(phone_vs)
+            assert va.utterance(phone_vs, "Turn all of the lights off.") is True
+            assert phone_vs.busy_task is None
+        elif late == "talk":
+            va.start_turn(phone_vs, cue=False)
+            assert phone_vs.busy_task is None and phone_vs.state == "idle"
+        else:
+            assert va.utterance(phone_vs, "Turn all of the lights off.") is True
+            assert phone_vs.busy_task is None
+        assert spk.state == "listening", late
+        spk.busy_task.cancel()
+    # ranked the other way, the late phone wins and the speaker still listening stops
+    va, phone_vs, spk = _two_devices()
+    va.engine.store.config.voice.wake_order = [phone_vs.id, spk.id]
+    va._on_wake(spk, "hey_jarvis")
+    await asyncio.sleep(0.05)
+    va._wakes = {k: at - A.SAME_WAKE_S - 3 for k, at in va._wakes.items()}
+    va.start_turn(phone_vs, cue=False)
+    await asyncio.sleep(0.05)
+    assert spk.busy_task.done() and spk.state == "idle" and phone_vs.state == "listening"
+    phone_vs.busy_task.cancel()
+    # the speaker done with that turn (idle again): a phone's "Hey Jarvis" 7 s later is a new request
+    va, phone_vs, spk = _two_devices()
+    va.engine.store.config.voice.wake_order = [spk.id, phone_vs.id]
+    va._on_wake(spk, "hey_jarvis")
+    await asyncio.sleep(0.05)
+    spk.busy_task.cancel()
+    await asyncio.sleep(0.05)
+    va._wakes = {k: at - A.SAME_WAKE_S - 3 for k, at in va._wakes.items()}
+    va.start_turn(phone_vs, cue=False)
+    assert phone_vs.state == "listening"
+    phone_vs.busy_task.cancel()
 
 
 def test_the_who_answers_order_is_validated():

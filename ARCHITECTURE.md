@@ -337,6 +337,10 @@ the better-ranked device keeps the request (a tie: the first one); the loser sta
 speaker's listening turn is cancelled; a phone with on-device recognition is sent `{"type":"stand_down","by"}`
 (app 0.3.3 closes its sheet) and what it sends in the next `STOOD_DOWN_S` (30 s: its recognised words arrive
 late) is dropped, until it wins a later wake. Two speakers hearing one phrase no longer both answer.
+A claim also covers later wakes while its device is still on that turn (`listening`/`thinking`), up to
+`LATE_WAKE_S` (20 s) after it (`_same_wake`, 0.32.1): over mobile data the phone connected 7-18 s after the iMac
+heard the phrase, past the 4 s window, and both answered although the iMac was ranked first. A loser that is
+`thinking` is cancelled too.
 
 App 0.1.x (setup links with a pinned LAN CA, `TELEROUTER_PUBLIC_URL`) still works: `/api/clients/enroll` still
 returns `app_link`, and `Authorization: Bearer` still works on `/ws/client`.

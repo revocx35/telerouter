@@ -417,11 +417,16 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.32.0, 2026-12-01)
+## Status (v0.32.1, 2026-12-01)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.32.1 (2026-12-01, owner: "when i say hey jarvis and my phone and an speaker picked it up i could set its priority
+that just stopped working"): the phone reached telerouter 7-18 s after the iMac's wake word (mobile data), past
+`SAME_WAKE_S`, so both answered. A claim now holds while its device is still listening/thinking on that turn, up to
+`LATE_WAKE_S` (20 s) (`_same_wake`). 1 new test (358).
 
 0.32.0 (2026-12-01, owner: "add view homework details support so links added to homeworks homework attachments and
 pdfs can be vieved by the agent"): `classroom_read_attachment` + numbered `attachments` in `classroom_get_coursework`
