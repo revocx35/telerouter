@@ -145,9 +145,16 @@ MINE = r"""(() => [...document.querySelectorAll('aside a[href]')].filter(a => /^
   .map(a => ({label: ((a.getAttribute('aria-label') || '') + ' ' + (a.innerText || '')).replace(/\s+/g, ' ').trim().slice(0, 600),
               href: a.href.slice(0, 800)})).slice(0, 60))()"""
 # These run in Google's file picker (an isolated world of its frame).
-PICKER_READY = "document.querySelectorAll('input[type=file]').length === 1"
-# "Browse" must really be pressed (its file chooser is intercepted): a file put into the input without it is uploaded to
-# Drive but never handed to Classroom (0.33.0's bug).
+# The picker draws itself, then (within ~0.4 s) throws that away and draws itself again: a file given to the first copy
+# is uploaded to Drive but never handed to Classroom (the bug of 0.33.0/0.33.1). So: mark the input, and go on only when
+# the same marked input has been there for PICKER_QUIET seconds. "" = not ready.
+PICKER_READY = r"""(() => {
+  const i = document.querySelectorAll('input[type=file]');
+  if (document.readyState !== 'complete' || i.length !== 1) return '';
+  return i[0].trId = i[0].trId || String(Math.random());
+})()"""
+PICKER_QUIET = 4.0
+# "Browse" is pressed like a person would (its file chooser is intercepted).
 PICKER_BROWSE = r"""(() => {
   const e = document.getElementById('uploadButtonId');
   if (!e || !e.offsetParent || e.innerText.trim() !== 'Browse') return false;
@@ -582,7 +589,14 @@ class GoogleBrowser:
         try:
             ctx = (await self._do("Page.createIsolatedWorld", {"frameId": ids[0], "worldName": "telerouter"})
                    )["executionContextId"]
-            return ctx if await self._in_picker(ctx, PICKER_READY) else None
+            mark = await self._in_picker(ctx, PICKER_READY)
+            for _ in range(int(PICKER_QUIET / 0.5)):
+                if not mark:
+                    return None
+                await asyncio.sleep(self.poll)
+                if await self._in_picker(ctx, PICKER_READY) != mark:
+                    return None
+            return ctx if mark else None
         except BrowserError:                      # still loading
             return None
 

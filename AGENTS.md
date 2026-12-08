@@ -77,8 +77,9 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   `_images` and become MCP image content in `McpServer`; never put the bytes into the JSON.
 - Draft attachments (0.33, `GoogleBrowser.attach`): the owner wants drafts only. Never add anything that presses "Turn in" /
   "Mark as done", and never click by coordinates there ("Mark as done" is 48 px under "Add or create"): only
-  `element.click()` on exactly one checked element. The picker's "Browse" must be pressed before its input gets the
-  file, or Google uploads to Drive without attaching. Scope `classroom:draft` = `McpToken.classroom_draft`. Never test an
+  `element.click()` on exactly one checked element. Google's picker draws itself twice (~0.4 s apart): a
+  file given to the first copy goes to Drive but is never attached, hence `PICKER_QUIET`. To test the picker without
+  side effects, hold uploads with CDP `Fetch.enable` on `*upload/drive*` and never continue them. Scope `classroom:draft` = `McpToken.classroom_draft`. Never test an
   upload on the owner's real assignments without asking (the teacher may see drafts).
 - Classroom refs are always `canon(course)/canon(assignment)` (API numbers): never hand out the website's base64 ids,
   or Calendula links made through the other kind of account stop matching. Parse Classroom pages only with `?hl=en`
@@ -422,11 +423,15 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.33.1, 2026-12-08)
+## Status (v0.33.2, 2026-12-08)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.33.2 (2026-12-08, owner: "i tried again but didnt work"): the real cause of the lost drafts was the picker redrawing
+itself (above); 0.33.1's explanation ("Browse" must be pressed) was wrong, its one live success was luck. 10/10 held
+test uploads stayed in the picker with the wait. Failed attaches are now logged with their reason.
 
 0.33.1 (2026-12-08, owner: "i tried uploading 2 drafts didnt work"): files went to Drive but not onto the assignment,
 because the picker only attaches when its "Browse" opened the file chooser (`GoogleBrowser._choose`). Found and proven

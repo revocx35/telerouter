@@ -22,7 +22,7 @@ class DraftChromium(FakeChromium):
         self.mine, self.clicks, self.parts, self.sent = [], [], [], []
         self.menu = self.needs_add = True
         self.lose = self.intercept = False
-        self.chooser = True
+        self.chooser, self.looks = True, 0
 
     async def connect(self, url, headers):
         self.ws = await super().connect(url, headers)
@@ -48,12 +48,14 @@ class DraftChromium(FakeChromium):
         if method == "Runtime.evaluate":
             e, val = p["expression"], None
             if p.get("contextId") == 7:
-                if e == br.PICKER_READY:
-                    val = True
+                if e == br.PICKER_READY:                            # drawn twice: the first input is thrown away
+                    self.looks += 1
+                    val = "first" if self.looks <= 3 else "second"
                 elif e.startswith("globalThis.trParts.push('"):
                     self.parts.append(base64.b64decode(e.split("'")[1]))
                     val = True
                 elif e == br.PICKER_BROWSE:
+                    assert self.looks > 3 + br.PICKER_QUIET / 0.5   # never into the first copy
                     assert self.intercept                           # else a real file dialog would open
                     self.clicks.append("browse")
                     if self.chooser:

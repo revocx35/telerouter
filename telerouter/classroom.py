@@ -791,6 +791,8 @@ class Classroom:
         try:
             res = await self.browser().attach(url, acc.email, u["name"], mime, u["data"])
         except BrowserError as e:
+            log.warning("attaching a Classroom draft for '%s' failed: %s", tok.name,
+                        str(e).replace(u["name"], "<file>").replace(acc.email, "<account>"))
             raise ClassroomError(str(e)) from e
         finally:
             u["busy"] = False

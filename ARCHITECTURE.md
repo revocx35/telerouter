@@ -879,7 +879,8 @@ agent host ── curl --data-binary ─► POST /v1/classroom/uploads (public a
               tunnels) ─► Classroom.uploads (memory, 15 min)
 agent ─► classroom_attach_draft(course, coursework_id, upload_id) ─► GoogleBrowser.attach (holds the tab's lock)
    ├─ STATUS: right account? not turned in? no file of that name in "Your work"? else refused, nothing changed
-   ├─ "Add or create" → "File" ─► Google's picker frame (same process: Page.createIsolatedWorld)
+   ├─ "Add or create" → "File" ─► Google's picker frame (same process: Page.createIsolatedWorld); it
+   │  redraws itself once, so wait until the same input has been there for 4 s (PICKER_QUIET)
    ├─ the bytes as base64 chunks → the picker's "Browse" pressed, its file chooser intercepted
    │  (Page.fileChooserOpened) and answered with a File (DataTransfer + change event); no shared folder needed.
    │  The picker closes itself and Classroom attaches the file (~7 s); its "Add" is pressed if it asks for it
