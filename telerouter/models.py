@@ -468,6 +468,7 @@ class McpToken(BaseModel):
     agent_id: str = ""               # set for the token telerouter made for one of its agents
     gmail: dict[str, list[GmailPerm]] = Field(default_factory=dict)   # Gmail account id -> what it may do there
     classroom: list[str] = Field(default_factory=list)   # Google Classroom account ids it may read (classroom.py)
+    classroom_draft: list[str] = Field(default_factory=list)   # ... and where it may attach draft files (0.33)
 
     @field_validator("name")
     @classmethod
@@ -481,7 +482,7 @@ class McpToken(BaseModel):
             raise ValueError("invalid Gmail account ids")
         return {k: [p for p in GMAIL_PERMS if p in perms] for k, perms in v.items() if perms}
 
-    @field_validator("classroom")
+    @field_validator("classroom", "classroom_draft")
     @classmethod
     def _classroom(cls, v: list[str]) -> list[str]:
         if len(v) > 20 or any(not re.match(r"^[A-Za-z0-9_-]{1,32}$", k) for k in v):

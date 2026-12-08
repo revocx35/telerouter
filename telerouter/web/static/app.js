@@ -1622,7 +1622,8 @@ async function mcp(main) {
       contacts: d.contacts_mode === "*" ? ["*"] : Object.keys(d).filter(k => k.startsWith("c_") && d[k]).map(k => k.slice(2)),
       clients: d.clients_mode === "*" ? ["*"] : Object.keys(d).filter(k => k.startsWith("k_") && d[k]).map(k => k.slice(2)),
       gmail: Object.fromEntries(gd.accounts.map(a => [a.id, gd.perms.map(p => p.id).filter(p => d[`g_${a.id}_${p}`])]).filter(([, v]) => v.length)),
-      classroom: cd.accounts.filter(a => d[`cr_${a.id}`]).map(a => a.id) };
+      classroom: cd.accounts.filter(a => d[`cr_${a.id}`]).map(a => a.id),
+      classroom_draft: cd.accounts.filter(a => d[`cr_${a.id}`] && d[`crd_${a.id}`]).map(a => a.id) };
   };
   const editToken = t => {
     const ef = el("form", {}, ...tokenFields(t),
@@ -1844,16 +1845,20 @@ function gmailCard(gd) {
 // Google Classroom (read-only): accounts connected with Google sign-in (Gmail's OAuth client); tokens get one box per account.
 function classroomSummary(cd, t) {
   const ids = t.classroom || [];
-  const parts = cd.accounts.filter(a => ids.includes(a.id)).map(a => a.name || a.email);
+  const parts = cd.accounts.filter(a => ids.includes(a.id)).map(a => (a.name || a.email) + ((t.classroom_draft || []).includes(a.id) ? " + drafts" : ""));
   return parts.length ? parts.join(", ") : el("span", { class: "muted" }, "none");
 }
 
 function classroomFields(cd, t) {
   if (!cd.accounts.length) return null;
   const mine = t && t.classroom ? t.classroom : [];
+  const drafts = t && t.classroom_draft ? t.classroom_draft : [];
+  const web = cd.accounts.filter(a => a.kind === "browser");
   return el("div", { class: "gmail-perms" }, el("h3", {}, "Classroom"),
     el("p", { class: "hint" }, "Which Classroom accounts this token may read (courses, assignments and due dates, submissions, announcements)."),
-    el("div", { class: "row" }, cd.accounts.map(a => chk(`cr_${a.id}`, mine.includes(a.id), a.name ? `${a.name} (${a.email})` : a.email))));
+    el("div", { class: "row" }, cd.accounts.map(a => chk(`cr_${a.id}`, mine.includes(a.id), a.name ? `${a.name} (${a.email})` : a.email))),
+    web.length ? el("p", { class: "hint" }, "Attach drafts: the agent may add files to an assignment's \"Your work\" (needs the account ticked above). It can't turn anything in; you do that yourself. Teachers may see drafts.") : null,
+    web.length ? el("div", { class: "row" }, web.map(a => chk(`crd_${a.id}`, drafts.includes(a.id), `Attach drafts: ${a.name || a.email}`))) : null);
 }
 
 // The built-in Google browser's live screen (telerouter-browser container): a picture refreshed a few times a second;

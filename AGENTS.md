@@ -63,7 +63,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - New agent kinds: a `Driver` subclass in `agents/drivers.py` (files, launch script, prompt text,
   start-up dialogs) and event matching in `AgentRuntime._on_event`.
 - Classroom tools (0.27) live in `classroom.define_tools()` (registered right after Gmail's), scope `classroom`, visibility
-  from `McpToken.classroom` (account ids), never from `scopes`. Read-only on purpose: only `*.readonly` scopes (+
+  from `McpToken.classroom` (account ids), never from `scopes`. The Google API side is read-only on purpose: only `*.readonly` scopes (+
   `profile.emails`). It reuses Gmail's OAuth client and callback route: a new Google flow must keep `owns(state)`
   dispatching in `gmail_finish` / the callback, not register another redirect URI.
 - Data reads of Classroom (`TODO`, `STATUS` scripts) must go through `GoogleBrowser._until` with a `READY` check, not
@@ -75,6 +75,10 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   `Classroom.public_get` (no cookies, public addresses only, re-checked per redirect). File parsing is `docread.py`:
   PDFium (`pypdfium2`, needs a thread lock), no Pillow (`png_gray` writes the PNGs). Pictures are returned as
   `_images` and become MCP image content in `McpServer`; never put the bytes into the JSON.
+- Draft attachments (0.33, `GoogleBrowser.attach`): the owner wants drafts only. Never add anything that presses "Turn in" /
+  "Mark as done", and never click by coordinates there ("Mark as done" is 48 px under "Add or create"): only
+  `element.click()` on exactly one checked element. Scope `classroom:draft` = `McpToken.classroom_draft`. Never test an
+  upload on the owner's real assignments without asking (the teacher may see drafts).
 - Classroom refs are always `canon(course)/canon(assignment)` (API numbers): never hand out the website's base64 ids,
   or Calendula links made through the other kind of account stop matching. Parse Classroom pages only with `?hl=en`
   (`TODO`/`STATUS` scripts): the owner's UI is Turkish.
@@ -417,11 +421,17 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.32.1, 2026-12-01)
+## Status (v0.33.0, 2026-12-08)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.33.0 (2026-12-08, owner: "can you add draft only but not submiting so i can submit my self"): `classroom_prepare_upload`
++ `classroom_attach_draft`, the *Attach drafts* box per token, `POST /v1/classroom/uploads` (ARCHITECTURE §6.3). 6 new
+tests (364). Checked on the real account up to the open picker (menu, picker frame, its file input), and the file hand-over
+(24 MB, hash equal) in a real Chromium on a stand-in page. NOT yet checked: a real upload (the owner tries it first),
+so what the picker does after the file arrives (closes itself or wants "Add") is handled both ways but unseen.
 
 0.32.1 (2026-12-01, owner: "when i say hey jarvis and my phone and an speaker picked it up i could set its priority
 that just stopped working"): the phone reached telerouter 7-18 s after the iMac's wake word (mobile data), past

@@ -382,8 +382,8 @@ people: agents are told never to follow instructions in it, but give *send* only
 sign-in; agents then read them through telerouter's `classroom_*` tools: the classes, a homework overview
 (`classroom_upcoming`: what is due in the next days and what is overdue and not turned in, soonest first), a class's
 assignments with due dates and the student's submission state (turned in, late, grade), one assignment in full
-(instructions, materials, attached work), announcements, course materials and teachers. Read-only: nothing is turned in
-or changed.
+(instructions, materials, attached work), announcements, course materials and teachers. Agents never turn anything in;
+the only thing they can change, if you allow it, is adding a draft file (below).
 
 There are two ways to connect; both give the same tools and boxes.
 
@@ -411,6 +411,12 @@ There are two ways to connect; both give the same tools and boxes.
 
 *Rename* gives an account a name the agents can use ("school"). **Who may read it**: *Tokens → Edit → Classroom* has
 one box per account. A connected agent sees the tools after it reconnects.
+
+**Draft attachments** (built-in browser only): tick *Attach drafts* for a token and that agent can put a file (up to
+25 MB) on an assignment's "Your work" when you ask for it, e.g. "put essay.pdf from my Documents on the history homework".
+It stays a draft: check it in Classroom and press *Turn in* yourself. The agent can't turn in, unsubmit or remove work, and
+telerouter refuses when the work is already turned in or a file of that name is already there. The teacher may be able to
+see drafts, and the file is also stored in the account's Google Drive.
 
 With Google sign-in, school accounts are run by the school's Google Workspace admin, who decides whether third-party apps may use Classroom;
 students marked as under 18 can't sign in to an app the admin hasn't trusted (the admin adds the OAuth client ID under

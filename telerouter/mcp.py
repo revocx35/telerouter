@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import __version__
-from .classroom import CLASSROOM_INSTRUCTIONS
+from .classroom import CLASSROOM_INSTRUCTIONS, DRAFT_INSTRUCTIONS
 from .gmail import EMAIL_INSTRUCTIONS
 from .memory import MemError, Who
 from .models import Contact, McpToken
@@ -654,6 +654,8 @@ class McpServer:
             text += " " + EMAIL_INSTRUCTIONS
         if any(t.scope == "classroom" for t in visible):
             text += " " + CLASSROOM_INSTRUCTIONS
+        if any(t.scope == "classroom:draft" for t in visible):
+            text += " " + DRAFT_INSTRUCTIONS
         gw = getattr(self.engine, "gateway", None)
         if gw is not None and (extra := gw.instructions(tok)):
             text += " " + extra
@@ -707,6 +709,9 @@ class McpServer:
         if t.scope == "classroom":                 # granted per connected account (McpToken.classroom)
             cr = getattr(self.engine, "classroom", None)
             return cr is not None and bool(cr.accounts_for(tok))
+        if t.scope == "classroom:draft":           # its own box (McpToken.classroom_draft)
+            cr = getattr(self.engine, "classroom", None)
+            return cr is not None and bool(cr.drafts_for(tok))
         return t.scope in tok.scopes or (t.scope in ("agent", "messaging", "memory") and bool(tok.agent_id))
 
     def _visible(self, tok: McpToken) -> list[Tool]:

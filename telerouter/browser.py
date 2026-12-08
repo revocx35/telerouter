@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from typing import Any
 
 log = logging.getLogger("telerouter.browser")
@@ -120,6 +121,50 @@ EXPAND = r"""(() => {
   }
   return n;
 })()"""
+
+
+# -- attaching a file to an assignment as a draft (0.33) --------------------------------------------------------------
+# Every click is element.click() on exactly one element that was just checked, never a screen position: "Turn in" /
+# "Mark as done" sits right under "Add or create", and nothing here may ever press it. Pages are opened with ?hl=en.
+ADD_MENU = r"""(() => {
+  const e = [...document.querySelectorAll('aside button[aria-haspopup=menu]')]
+    .filter(e => e.offsetParent && /^(add\s*)?Add or create$/.test(e.innerText.trim()));
+  if (e.length !== 1) return false;
+  e[0].click();
+  return true;
+})()"""
+ADD_FILE = r"""(() => {
+  const e = [...document.querySelectorAll('[role=menuitem]')]
+    .filter(e => e.offsetParent && /^attach_file\s*File$/.test(e.innerText.trim()));
+  if (e.length !== 1) return false;
+  e[0].click();
+  return true;
+})()"""
+# The student's own attachments ("Your work" panel); "Assigned"/"Missing" is the panel's text.
+MINE = r"""(() => [...document.querySelectorAll('aside a[href]')].filter(a => /^https:\/\/(drive|docs)\.google\.com\//.test(a.href))
+  .map(a => ({label: ((a.getAttribute('aria-label') || '') + ' ' + (a.innerText || '')).replace(/\s+/g, ' ').trim().slice(0, 600),
+              href: a.href.slice(0, 800)})).slice(0, 60))()"""
+# These three run in Google's file picker (an isolated world of its frame).
+PICKER_READY = "document.querySelectorAll('input[type=file]').length === 1"
+PICKER_FILE = r"""((name, type) => {
+  const i = document.querySelectorAll('input[type=file]');
+  if (i.length !== 1 || !globalThis.trParts || !globalThis.trParts.length) return false;
+  const parts = globalThis.trParts.map(b => Uint8Array.from(atob(b), c => c.charCodeAt(0)));
+  globalThis.trParts = [];
+  const dt = new DataTransfer();
+  dt.items.add(new File(parts, name, {type}));
+  i[0].files = dt.files;
+  i[0].dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})"""
+PICKER_ADD = r"""(() => {
+  const e = [...document.querySelectorAll('button, [role=button]')]
+    .filter(e => e.offsetParent && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && e.innerText.trim() === 'Add');
+  if (e.length !== 1) return false;
+  e[0].click();
+  return true;
+})()"""
+ASSIGNMENT_URL = re.compile(r"^https://classroom\.google\.com/u/0/c/[A-Za-z0-9_=-]{1,100}/a/[A-Za-z0-9_=-]{1,100}/details\?hl=en$")
 
 
 class BrowserError(Exception):
@@ -437,6 +482,103 @@ class GoogleBrowser:
                         pass
         return status, headers, b"".join(chunks)
 
+    # -- a draft attachment (never turns anything in) -----------------------------------------------------------------
+    async def attach(self, url: str, email: str, name: str, mime: str, data: bytes, max_wait: float = 130) -> dict:
+        """Attaches one file to an assignment's "Your work" through Classroom's own file picker and leaves it there
+        as a draft: {title, attached: [...]}. Nothing is changed when the work is already turned in, the browser is
+        signed in as someone else, or a file of that name is already attached."""
+        if not ASSIGNMENT_URL.match(url):
+            raise BrowserError("not an assignment's page")
+        if self.clock() - self.screen_used < SCREEN_IDLE:
+            raise BrowserError("the owner is using the browser's screen right now; try again in a minute or two")
+        async with self.lock:
+            try:
+                return await self._attach(url, email, name, mime, data, max_wait)
+            finally:                              # leave the page (and a half-open picker) behind
+                try:
+                    await self._do("Page.navigate", {"url": "about:blank"}, 10)
+                except BrowserError:
+                    try:                          # "Leave site?"
+                        await self._do("Page.handleJavaScriptDialog", {"accept": True}, 5)
+                    except BrowserError:
+                        pass
+
+    async def _work(self, url: str, email: str) -> tuple[dict, list[dict]]:
+        page = await self._load(url, False, 20, STATUS)
+        if account_email(str(page.get("account", ""))) != email:
+            raise BrowserError(f"the built-in browser is not signed in as {email}")
+        return page, await self.eval(MINE) or []
+
+    async def _attach(self, url: str, email: str, name: str, mime: str, data: bytes, max_wait: float) -> dict:
+        page, mine = await self._work(url, email)
+        if {str(b).strip().lower() for b in page.get("buttons") or []} & TURNED_IN_BUTTONS:
+            raise BrowserError("this assignment is already turned in; the owner must unsubmit it first")
+        if any(_has_name(m, name) for m in mine):
+            raise BrowserError(f"a file named {name} is already attached to this assignment; use another filename, or "
+                               "ask the owner to remove it in Classroom")
+        if not await self._try(lambda: self.eval(ADD_MENU), 10):
+            raise BrowserError("this assignment takes no files (Classroom shows no \"Add or create\" button)")
+        if not await self._try(lambda: self.eval(ADD_FILE), 10):
+            raise BrowserError("Classroom's \"File\" menu entry was not found; nothing was attached")
+        ctx = await self._try(self._picker, 30)
+        if not ctx:
+            raise BrowserError("Google's file picker did not open; nothing was attached")
+        b64 = [base64.b64encode(data[i:i + 3 * (1 << 20)]).decode() for i in range(0, len(data), 3 * (1 << 20))]
+        await self._in_picker(ctx, "globalThis.trParts = []; true")
+        for part in b64:
+            await self._in_picker(ctx, f"globalThis.trParts.push('{part}'); true")
+        if not await self._in_picker(ctx, f"{PICKER_FILE}({json.dumps(name)}, {json.dumps(mime)})"):
+            raise BrowserError("Google's file picker did not take the file; nothing was attached")
+
+        before = {m.get("href") for m in mine}
+
+        async def saved():                        # (Drive may be set to convert uploads, which drops the extension)
+            new = [m for m in await self.eval(MINE) or [] if m.get("href") not in before]
+            return any(_has_name(m, name) or _has_name(m, name.rpartition(".")[0]) for m in new)
+
+        async def done():
+            if await saved():
+                return True
+            try:                                  # the picker closes itself, or wants its "Add" button
+                await self._in_picker(ctx, PICKER_ADD)
+            except BrowserError:
+                pass
+            return False
+        seen = await self._try(done, max_wait)
+        page, _ = await self._work(url, email)        # a fresh load: is it really saved, and still not turned in?
+        if not await self._try(saved, 8):
+            raise BrowserError("the upload did not show up on the assignment" + (" after a reload" if seen else
+                               " in time") + "; look at the assignment in Classroom before trying again")
+        return {"title": str(page.get("title", ""))[:300], "buttons": page.get("buttons") or [],
+                "attached": [str(m.get("label", ""))[:300] for m in await self.eval(MINE) or []]}
+
+    async def _try(self, fn, max_wait: float):
+        for _ in range(max(1, int(max_wait / 0.5))):
+            v = await fn()
+            if v:
+                return v
+            await asyncio.sleep(self.poll)
+        return None
+
+    async def _picker(self) -> int | None:
+        tree = (await self._do("Page.getFrameTree")).get("frameTree") or {}
+        frames = [c.get("frame") or {} for c in tree.get("childFrames") or []]
+        ids = [f["id"] for f in frames if re.match(r"^https://(drive|docs)\.google\.com/picker\b", str(f.get("url", "")))]
+        if len(ids) != 1:
+            return None
+        try:
+            ctx = (await self._do("Page.createIsolatedWorld", {"frameId": ids[0], "worldName": "telerouter"})
+                   )["executionContextId"]
+            return ctx if await self._in_picker(ctx, PICKER_READY) else None
+        except BrowserError:                      # still loading
+            return None
+
+    async def _in_picker(self, ctx: int, expr: str) -> Any:
+        res = await self._do("Runtime.evaluate", {"expression": expr, "returnByValue": True, "contextId": ctx}, 60)
+        if res.get("exceptionDetails"):
+            raise BrowserError("Google's file picker refused the script")
+        return (res.get("result") or {}).get("value")
+
     async def _until(self, script: str, check, max_wait: float, at_least: int = 0) -> dict:
         """Runs `script` until `check(page)` says the answer is real and the same 3 times in a row. Classroom draws
         its menus first and fetches the lists afterwards, so a quiet page is not yet a finished one (an assignment
@@ -477,8 +619,15 @@ class GoogleBrowser:
             await asyncio.sleep(self.poll)
 
 
-STATUS_BUTTONS = {"unsubmit", "resubmit", "undo turn in", "unsubmit assignment", "turn in", "mark as done",
-                  "hand in", "submit"}
+TURNED_IN_BUTTONS = {"unsubmit", "resubmit", "undo turn in", "unsubmit assignment"}
+STATUS_BUTTONS = TURNED_IN_BUTTONS | {"turn in", "mark as done", "hand in", "submit"}
+
+
+def _has_name(item: Any, name: str) -> bool:
+    """Is it that file? The label holds the whole name ("Attachment: PDF: essay.pdf essay.pdf PDF")."""
+    label = str(item.get("label", "")) if isinstance(item, dict) else ""
+    label, name = (unicodedata.normalize("NFC", s) for s in (label, name))
+    return re.search(r"(?:^|[\s:])" + re.escape(name) + r"(?=\s|$)", label) is not None
 
 
 def _todo_ready(page: dict, at_least: int = 0) -> tuple[bool, Any]:

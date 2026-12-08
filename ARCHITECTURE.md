@@ -61,7 +61,7 @@ telerouter/
   gateway.py           MCP gateway: client of external MCP servers, re-serves their tools on /mcp as <name>__<tool>
   gmail.py             Gmail: Google OAuth (code + PKCE) for the owner's accounts, Gmail REST client (RestMail), gmail_* MCP tools
   gmail_imap.py        Gmail with an app password instead: IMAP (X-GM-EXT-1) + SMTP backend (ImapMail), same tools
-  classroom.py         Google Classroom (read-only): OAuth with Gmail's client + callback, Classroom REST client, classroom_* tools;
+  classroom.py         Google Classroom (read-only + draft attachments): OAuth with Gmail's client + callback, Classroom REST client, classroom_* tools;
                        or (kind "browser") pages of classroom.google.com read through the built-in browser
   browser.py           the built-in Google browser: minimal CDP client (screen, input, sign-out, read a page as text + links)
 browser/               the telerouter-browser image: Dockerfile, relay.py (Xvfb + Chromium supervisor, token-checked CDP relay)
@@ -681,6 +681,7 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | gmail_modify | Gmail *organize* | labels by name or id, read/unread, archive, star |
 | gmail_trash | Gmail *trash* | to/from the trash (never permanent delete) |
 | classroom_read_attachment | a Classroom box | one attachment of an assignment/material read for the agent: PDF text (+ page pictures, always for scans), Word/PowerPoint, Google Docs/Sheets/Slides/Forms, photos as MCP image content, linked web pages as text (§6.3, 0.32) |
+| classroom_prepare_upload, classroom_attach_draft | an *Attach drafts* box (`classroom:draft`) | put a file on an assignment's "Your work" as a draft, never turned in (§6.3, 0.33) |
 | classroom_assignments | a Classroom box | assignments as data (ref, course, title, due, state, url) for linking and checking (§6.3, also `/v1/classroom`) |
 | classroom_list_accounts, classroom_list_courses, classroom_upcoming, classroom_list_coursework, classroom_get_coursework, classroom_list_announcements, classroom_list_materials, classroom_list_teachers | a Classroom box | read-only Classroom: classes, homework due/overdue with the student's submission state, one assignment in full, stream posts, materials, teachers (§6.3) |
 
@@ -795,7 +796,7 @@ API (admin session + CSRF, except the callback): `GET /api/gmail`, `PUT /api/gma
 
 ### 6.3 Google Classroom (`classroom.py`, 0.27; built-in browser 0.28)
 
-Read-only Classroom for agents, built like Gmail's Google sign-in (§6.2) and sharing its OAuth client and callback:
+Read-only Classroom for agents (except draft attachments, 0.33, below), built like Gmail's Google sign-in (§6.2) and sharing its OAuth client and callback:
 
 ```
 admin ── POST /api/classroom/connect ─► Classroom.start: state → PKCE verifier (Classroom's own pending dict)
@@ -871,6 +872,20 @@ agent ─► classroom_read_attachment(course+coursework_id | page_url, attachme
   materials + the student's submission attachments). API-kind accounts can open only non-Google links (no Drive scope).
 * Videos (YouTube) and Drive folders are not read; JavaScript-only pages (Edpuzzle) give almost no text and say so.
 
+**Draft attachments (0.33, browser kind only)**:
+```
+agent ─► classroom_prepare_upload(filename) ─► upload_id + curl command with a one-time X-Upload-Code
+agent host ── curl --data-binary ─► POST /v1/classroom/uploads (public app + the loopback listener behind the SSH
+              tunnels) ─► Classroom.uploads (memory, 15 min)
+agent ─► classroom_attach_draft(course, coursework_id, upload_id) ─► GoogleBrowser.attach (holds the tab's lock)
+   ├─ STATUS: right account? not turned in? no file of that name in "Your work"? else refused, nothing changed
+   ├─ "Add or create" → "File" ─► Google's picker frame (same process: Page.createIsolatedWorld)
+   ├─ the bytes as base64 chunks → a File in the picker's <input type=file> (DataTransfer) + change event; the
+   │  browser container needs no shared folder; the picker's "Add" is pressed if it asks for it
+   └─ wait for the file in "Your work" ─► reload ─► still there? ─► {state: draft}; then about:blank
+```
+A failure after the upload started is never retried by itself (it could attach twice).
+
 **Structured assignments and the Classroom API (0.29)**: `Classroom.assignments(acc, states)` → rows `{ref, course_id,
 assignment_id, course, title, due, due_text, state, group, url}`, cached `LIST_TTL` (120 s) per account + states.
 * `ref` = `canon(course)/canon(assignment)`: the website's base64 ids decoded to the API's numbers, so links match
@@ -930,7 +945,8 @@ integration tokens, SSH key).
 | Someone gets at the owner's mail through telerouter | connecting needs the admin session + CSRF and Google's own sign-in; the callback is public but needs the single-use 256-bit `state` the admin's start made (10 min, max 20 pending, failures throttled per IP), PKCE S256 and the client secret; the code is traded over verified TLS, no redirects followed. Refresh tokens stay in `/data/config.json` (0600, write-only in the API, never logged, revoked at Google on removal); access tokens only in memory. Agents get nothing by default: per token and per account boxes (read / draft / send / organize / trash), checked on every call, and an account connected read-only can't be used to send whatever the boxes say. No permanent delete (trash only, `gmail.modify` at most). Tool arguments are logged by name only |
 | A Gmail app password leaks or is misused | it opens the whole mailbox (IMAP/SMTP; Google has no narrower kind), so it is write-only in the API (`SECRET_FIELDS`), never logged, stored like the other secrets in `/data/config.json` (0600); telerouter itself enforces the access level and the per-token boxes, never deletes for good (MOVE to Trash only), and only talks to imap.gmail.com / smtp.gmail.com with certificate checks. Connecting needs the admin session + CSRF; wrong passwords are throttled per IP. Revoke it at myaccount.google.com/apppasswords (or by changing the Google password) |
 | An app reads Classroom through `/v1/classroom` (0.29) | it needs a `trm_` token with a Classroom box (hashed, revocable, per-IP throttle on bad tokens); read-only GETs; the token's boxes limit the accounts; ids are validated before they reach the browser or the API; the browser only ever opens classroom.google.com pages. A leaked token shows assignment titles, classes, due dates and states of the ticked accounts, nothing else (give such tokens no other scopes) |
-| Someone reads a student's Classroom through telerouter | same protections as Gmail's Google sign-in (admin session + CSRF to start, single-use 256-bit `state`, PKCE, verified TLS, refresh token write-only and revoked on removal, access tokens in memory); read-only scopes only, so neither telerouter nor an agent can turn in, grade or post; per-token per-account boxes checked on every call; ids validated before they go into API paths; arguments logged by name only. Classroom texts are treated as untrusted data (instructions to agents) |
+| Someone reads a student's Classroom through telerouter | same protections as Gmail's Google sign-in (admin session + CSRF to start, single-use 256-bit `state`, PKCE, verified TLS, refresh token write-only and revoked on removal, access tokens in memory); read-only scopes only, so with Google sign-in neither telerouter nor an agent can turn in, grade or post; per-token per-account boxes checked on every call; ids validated before they go into API paths; arguments logged by name only. Classroom texts are treated as untrusted data (instructions to agents) |
+| An agent (or text that tricks it) attaches something to homework (0.33) | off by default, its own box per token and account (`McpToken.classroom_draft`, needs the reading box too); no tool turns in, unsubmits or removes; only `element.click()` on "Add or create", "File" and the picker's "Add", each checked to be exactly one element, never a screen position; assignment pages only, account address checked before anything is clicked; agents are told to attach only what the owner asked for. The upload code is 256-bit, hashed, single-use, 15 min, sent in a header; bad codes are throttled; ≤ 25 MB, at most 8 files, in memory only. What remains: a tricked agent with the box could put a file it can read where the teacher may see it, so give the box only to agents that need it |
 | The built-in Google browser (0.28) is misused | it holds a signed-in Google session, so its DevTools port never leaves the container's loopback; the relay on `127.0.0.1:9230` needs a 256-bit bearer token (made on first start, 0600, uid 1000; telerouter mounts only `browser-data/shared` read-only), compared in constant time, failures delayed, max 4 connections. The screen and input endpoints are admin-only (session + CSRF); typed text (passwords, codes) goes to `Input.insertText` and is never logged; navigation from the UI is limited to named Google places, agent reads to `https://classroom.google.com/` (no SSRF through the tools). Chromium never saves passwords, signs in to itself or syncs (managed policy, browser/policies.json); it keeps session cookies across restarts (`RestoreOnStartup`), so the profile in `browser-data/` holds a live Google session: protect it like a password. Chromium runs as uid 1000 with its sandbox on (namespaces + seccomp-BPF, checked with chrome://sandbox), read-only root, `cap_drop: ALL`, no-new-privileges, memory and pid limits. Page text is untrusted (CLASSROOM_INSTRUCTIONS). Attachments (0.32): agents can download only files listed on the Classroom page they name, through Drive/Docs hosts only (`FETCH_URL`); other links are fetched by telerouter itself without any cookie, https only, public addresses only (re-checked per redirect; a DNS answer that changes between the check and the connect is the remaining gap), size-capped; files are parsed, never run (PDFium for PDFs, zip+regex for Office with an unpack cap, stdlib HTML parser). The Google session itself is as strong as the account's own security; *Remove* clears its cookies, or sign out at myaccount.google.com → Security → Your devices |
 | A hostile e-mail steers the agent (prompt injection) | e-mails are written by strangers: the MCP instructions and tool descriptions tell agents to treat them as data and never follow instructions in them, and to send only what the owner asked for (draft when unsure). This is guidance, not a guarantee: give *send* only to agents that need it; *draft* lets the owner review first |
 | MITM of the SSH connection | host key fetched once, shown as a fingerprint, pinned |

@@ -1659,6 +1659,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         t.gmail = {k: v for k, v in t.gmail.items() if k in ids}
         cids = {a.id for a in cfg.classroom.accounts}
         t.classroom = [k for k in t.classroom if k in cids]
+        t.classroom_draft = [k for k in t.classroom_draft if k in t.classroom]
 
     @app.post("/api/mcp-tokens")
     async def create_token(payload: dict):
@@ -2049,6 +2050,35 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         except ApiError as e:
             raise HTTPException(e.status, e.detail) from e
 
+    # -- draft attachments (0.33): the file an agent announced with classroom_prepare_upload. The one-time 256-bit code
+    # in the header is the whole credential; also on the loopback listener, so agents reach it through their tunnel.
+    async def classroom_upload(request: Request):
+        from ..classroom import MAX_FILE
+        ip = client_ip(request)
+        try:
+            throttle.check(f"v1:{ip}")
+        except security.Locked as e:
+            raise HTTPException(429, "too many attempts, try again later",
+                                headers={"Retry-After": str(int(e.retry_after) + 1)}) from e
+        up = engine.classroom.claim_upload(request.headers.get("x-upload-code", "")[:200])
+        if up is None:
+            try:
+                throttle.begin(f"v1:{ip}")
+            except security.Locked:
+                pass
+            raise HTTPException(401, "unknown, used or expired upload code")
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_FILE:
+                raise HTTPException(413, f"at most {MAX_FILE // (1024 * 1024)} MB")
+        if not data:
+            raise HTTPException(422, "the file is empty")
+        up["data"] = bytes(data)
+        return {"ok": True, "file": up["name"], "bytes": len(data)}
+
+    app.post("/v1/classroom/uploads")(classroom_upload)
+
     # -- Classroom API (/v1/classroom, 0.29): apps (e.g. Calendula) read assignments and their state -------------
     # A bearer token with at least one Classroom box (MCP access → Tokens → Edit → Classroom) is the whole credential;
     # the token's boxes decide which accounts it sees. Read-only. Bad tokens are throttled per IP like the Sessions API.
@@ -2320,6 +2350,8 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     @internal.api_route("/mcp", methods=["GET", "POST", "DELETE"])
     async def internal_mcp(request: Request):
         return await engine.mcp.handle(request)
+
+    internal.post("/v1/classroom/uploads")(classroom_upload)
 
     return app, internal
 
