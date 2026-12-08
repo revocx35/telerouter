@@ -1,8 +1,9 @@
 """Draft attachments (0.33): an agent puts a file on an assignment through the built-in browser and never turns it in.
 The box per token, the one-time upload code, the refusals (turned in, wrong account, same name) and that nothing
-but the three checked elements is ever clicked."""
+but the checked elements is ever clicked."""
 
 import base64
+import json
 
 import pytest
 
@@ -20,7 +21,12 @@ class DraftChromium(FakeChromium):
         super().__init__()
         self.mine, self.clicks, self.parts, self.sent = [], [], [], []
         self.menu = self.needs_add = True
-        self.lose = False
+        self.lose = self.intercept = False
+        self.chooser = True
+
+    async def connect(self, url, headers):
+        self.ws = await super().connect(url, headers)
+        return self.ws
 
     def answer(self, method, p):
         if method == "Page.getFrameTree" and "file" in self.clicks:
@@ -28,6 +34,17 @@ class DraftChromium(FakeChromium):
         if method == "Page.createIsolatedWorld":
             assert p["frameId"] == "P"
             return {"executionContextId": 7}
+        if method == "Page.setInterceptFileChooserDialog":
+            self.intercept = p["enabled"]
+        if method == "DOM.resolveNode":
+            assert p == {"backendNodeId": 76, "executionContextId": 7}
+            return {"object": {"objectId": "input"}}
+        if method == "Runtime.callFunctionOn":
+            assert p["objectId"] == "input" and p["functionDeclaration"] == br.PICKER_FILE
+            self.sent.append(([a["value"] for a in p["arguments"]], b"".join(self.parts)))
+            if not self.needs_add:
+                self.attach()
+            return {"result": {"value": True}}
         if method == "Runtime.evaluate":
             e, val = p["expression"], None
             if p.get("contextId") == 7:
@@ -36,12 +53,14 @@ class DraftChromium(FakeChromium):
                 elif e.startswith("globalThis.trParts.push('"):
                     self.parts.append(base64.b64decode(e.split("'")[1]))
                     val = True
-                elif e.startswith(br.PICKER_FILE):
-                    self.sent.append((e[len(br.PICKER_FILE):], b"".join(self.parts)))
-                    if not self.needs_add:
-                        self.attach()
+                elif e == br.PICKER_BROWSE:
+                    assert self.intercept                           # else a real file dialog would open
+                    self.clicks.append("browse")
+                    if self.chooser:
+                        self.ws.q.put_nowait(json.dumps({"method": "Page.fileChooserOpened",
+                                                         "params": {"backendNodeId": 76}}))
                     val = True
-                elif e == br.PICKER_ADD:
+                elif e == br.PICKER_ADD and self.sent:
                     self.clicks.append("add")
                     self.attach()
                     val = True
@@ -92,9 +111,9 @@ async def test_attach_stays_a_draft(tmp_path, needs_add):
     r = (await call(server, tok, "classroom_attach_draft", **target(await upload(e, server, tok, data))))
     out = r["structuredContent"]
     assert out["state"] == "draft" and "NOT turned in" in out["note"] and out["file"] == "ödev 1.pdf"
-    assert len(ch.parts) == 2 and ch.sent[0][1] == data and len(ch.sent) == 1 and "application/pdf" in ch.sent[0][0]
-    assert ch.clicks == ["menu", "file"] + (["add"] if needs_add else [])
-    assert ch.inputs == [] and ch.url == "about:blank" and not e.classroom.uploads
+    assert len(ch.parts) == 2 and ch.sent[0][1] == data and len(ch.sent) == 1 and ch.sent[0][0] == ["ödev 1.pdf", "application/pdf"]
+    assert ch.clicks == ["menu", "file", "browse"] + (["add"] if needs_add else [])
+    assert not ch.intercept and ch.inputs == [] and ch.url == "about:blank" and not e.classroom.uploads
 
 
 async def test_box_is_needed(tmp_path):

@@ -144,19 +144,27 @@ ADD_FILE = r"""(() => {
 MINE = r"""(() => [...document.querySelectorAll('aside a[href]')].filter(a => /^https:\/\/(drive|docs)\.google\.com\//.test(a.href))
   .map(a => ({label: ((a.getAttribute('aria-label') || '') + ' ' + (a.innerText || '')).replace(/\s+/g, ' ').trim().slice(0, 600),
               href: a.href.slice(0, 800)})).slice(0, 60))()"""
-# These three run in Google's file picker (an isolated world of its frame).
+# These run in Google's file picker (an isolated world of its frame).
 PICKER_READY = "document.querySelectorAll('input[type=file]').length === 1"
-PICKER_FILE = r"""((name, type) => {
-  const i = document.querySelectorAll('input[type=file]');
-  if (i.length !== 1 || !globalThis.trParts || !globalThis.trParts.length) return false;
+# "Browse" must really be pressed (its file chooser is intercepted): a file put into the input without it is uploaded to
+# Drive but never handed to Classroom (0.33.0's bug).
+PICKER_BROWSE = r"""(() => {
+  const e = document.getElementById('uploadButtonId');
+  if (!e || !e.offsetParent || e.innerText.trim() !== 'Browse') return false;
+  e.click();
+  return true;
+})()"""
+PICKER_FILE = r"""function (name, type) {
+  if (!globalThis.trParts || !globalThis.trParts.length) return false;
   const parts = globalThis.trParts.map(b => Uint8Array.from(atob(b), c => c.charCodeAt(0)));
   globalThis.trParts = [];
   const dt = new DataTransfer();
   dt.items.add(new File(parts, name, {type}));
-  i[0].files = dt.files;
-  i[0].dispatchEvent(new Event('change', {bubbles: true}));
+  this.files = dt.files;
+  this.dispatchEvent(new Event('input', {bubbles: true}));
+  this.dispatchEvent(new Event('change', {bubbles: true}));
   return true;
-})"""
+}"""
 PICKER_ADD = r"""(() => {
   const e = [...document.querySelectorAll('button, [role=button]')]
     .filter(e => e.offsetParent && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && e.innerText.trim() === 'Add');
@@ -483,7 +491,7 @@ class GoogleBrowser:
         return status, headers, b"".join(chunks)
 
     # -- a draft attachment (never turns anything in) -----------------------------------------------------------------
-    async def attach(self, url: str, email: str, name: str, mime: str, data: bytes, max_wait: float = 130) -> dict:
+    async def attach(self, url: str, email: str, name: str, mime: str, data: bytes, max_wait: float = 120) -> dict:
         """Attaches one file to an assignment's "Your work" through Classroom's own file picker and leaves it there
         as a draft: {title, attached: [...]}. Nothing is changed when the work is already turned in, the browser is
         signed in as someone else, or a file of that name is already attached."""
@@ -495,6 +503,10 @@ class GoogleBrowser:
             try:
                 return await self._attach(url, email, name, mime, data, max_wait)
             finally:                              # leave the page (and a half-open picker) behind
+                try:
+                    await self._do("Page.setInterceptFileChooserDialog", {"enabled": False}, 10)
+                except BrowserError:
+                    pass
                 try:
                     await self._do("Page.navigate", {"url": "about:blank"}, 10)
                 except BrowserError:
@@ -527,7 +539,7 @@ class GoogleBrowser:
         await self._in_picker(ctx, "globalThis.trParts = []; true")
         for part in b64:
             await self._in_picker(ctx, f"globalThis.trParts.push('{part}'); true")
-        if not await self._in_picker(ctx, f"{PICKER_FILE}({json.dumps(name)}, {json.dumps(mime)})"):
+        if not await self._choose(ctx, name, mime):
             raise BrowserError("Google's file picker did not take the file; nothing was attached")
 
         before = {m.get("href") for m in mine}
@@ -548,7 +560,8 @@ class GoogleBrowser:
         page, _ = await self._work(url, email)        # a fresh load: is it really saved, and still not turned in?
         if not await self._try(saved, 8):
             raise BrowserError("the upload did not show up on the assignment" + (" after a reload" if seen else
-                               " in time") + "; look at the assignment in Classroom before trying again")
+                               " in time") + "; look at the assignment in Classroom before trying again (the file may "
+                               "be in the account's Google Drive)")
         return {"title": str(page.get("title", ""))[:300], "buttons": page.get("buttons") or [],
                 "attached": [str(m.get("label", ""))[:300] for m in await self.eval(MINE) or []]}
 
@@ -573,8 +586,33 @@ class GoogleBrowser:
         except BrowserError:                      # still loading
             return None
 
+    async def _choose(self, ctx: int, name: str, mime: str) -> bool:
+        """Presses the picker's "Browse" and answers the file chooser it opens with the prepared file."""
+        await self._do("Page.setInterceptFileChooserDialog", {"enabled": True})
+        cdp = self.cdp
+        while not cdp.events.empty():
+            cdp.events.get_nowait()
+        if not await self._in_picker(ctx, PICKER_BROWSE):
+            return False
+
+        async def opened() -> int:
+            while True:
+                e = await cdp.events.get()
+                if e.get("method") == "Page.fileChooserOpened":
+                    return (e.get("params") or {}).get("backendNodeId") or 0
+        try:
+            node = await asyncio.wait_for(opened(), 10)
+        except TimeoutError:
+            return False
+        obj = (await self._do("DOM.resolveNode", {"backendNodeId": node, "executionContextId": ctx})).get("object") or {}
+        res = await self._do("Runtime.callFunctionOn", {
+            "objectId": obj.get("objectId", ""), "functionDeclaration": PICKER_FILE, "returnByValue": True,
+            "arguments": [{"value": name}, {"value": mime}]}, 60)
+        return not res.get("exceptionDetails") and (res.get("result") or {}).get("value") is True
+
     async def _in_picker(self, ctx: int, expr: str) -> Any:
-        res = await self._do("Runtime.evaluate", {"expression": expr, "returnByValue": True, "contextId": ctx}, 60)
+        res = await self._do("Runtime.evaluate", {"expression": expr, "returnByValue": True, "contextId": ctx,
+                                                  "userGesture": True}, 60)
         if res.get("exceptionDetails"):
             raise BrowserError("Google's file picker refused the script")
         return (res.get("result") or {}).get("value")
