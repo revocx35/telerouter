@@ -510,8 +510,25 @@ rejected by default; set a DTMF PIN in *Voice & calls* if your PBX takes outside
 | `WHISPER_MODEL` | small-int8 | tiny/base/small/medium-int8 |
 | `WHISPER_LIVE_MODEL` / `WHISPER_LIVE_THREADS` | tiny-int8 / 2 | the fast model for the live words on a smart display (`whisper-live` service) |
 | `WHISPER_PROMPT` | "Hey Jarvis. Call dad…" | names Whisper should expect, e.g. your tmux session names ("Connect me to the wa_logger tmux.") |
+| `COMPOSE_FILE` | | `docker-compose.yml:docker-compose.gpu.yml` runs the answer Whisper on an NVIDIA GPU (see [Whisper on a GPU](#whisper-on-a-gpu-optional)) |
+| `WHISPER_GPU_MODEL` / `WHISPER_GPU_COMPUTE_TYPE` / `WHISPER_GPU_IMAGE` | large-v3-turbo / int8_float16 / telerouter-whisper-gpu:3.9.1 | only with the GPU file |
 | `PIPER_VOICE` | en_US-lessac-medium | default voice |
 | `WAKE_THRESHOLD` | 0.5 | openWakeWord sensitivity |
+
+### Whisper on a GPU (optional)
+
+With an NVIDIA GPU (driver + NVIDIA Container Toolkit on the host) the answer Whisper can run a much larger model
+(`large-v3-turbo`) faster than `small-int8` on the CPU. rhasspy publishes no GPU image, so build it once (~11 GB):
+
+```bash
+git clone --depth 1 --branch v3.9.1 https://github.com/rhasspy/wyoming-faster-whisper.git
+docker build -f wyoming-faster-whisper/Dockerfile.gpu -t telerouter-whisper-gpu:3.9.1 wyoming-faster-whisper
+echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml' >> .env
+docker compose up -d
+```
+
+`whisper-live` stays on the CPU. Keep `WHISPER_GPU_MODEL` a standard Whisper model: distilled ones (`distil-*`)
+ignore or break on `WHISPER_PROMPT`. Remove the `COMPOSE_FILE` line to go back to the CPU model.
 
 ## Troubleshooting
 

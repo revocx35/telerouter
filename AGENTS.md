@@ -127,6 +127,11 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
 - **wyoming-faster-whisper ignores per-request vocabulary** (`transcript_names`); biasing works only with
   `--initial-prompt` (compose `WHISPER_PROMPT`) or its Home Assistant name source. Piper's "Call echo"
   sounds like "Coleco" to Whisper: use distinct names in tests.
+- **GPU Whisper is an override file, not a separate compose.** `docker-compose.gpu.yml` only replaces the
+  `whisper` service's image/command and adds the NVIDIA device; prod turns it on with `COMPOSE_FILE=...` in
+  `.env`. The image is built locally from wyoming-faster-whisper's `Dockerfile.gpu` (no GPU tag on Docker Hub);
+  when bumping the CPU image version, rebuild the GPU image from the same tag. Never use a `distil-*` model there:
+  it ignores or breaks on `--initial-prompt`.
 - **tmux targets**: `-t =name` matches a *session* exactly, but pane commands (`send-keys`, `capture-pane`,
   `paste-buffer`) need `=name:` (session:window), otherwise "can't find pane".
 - **The tmux page is text, never a stream** (0.12): `capture-pane -p -e` in, the browser parses the SGR

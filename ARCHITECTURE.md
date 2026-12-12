@@ -34,7 +34,7 @@ flowchart LR
 | Process | Image | Exposed | Notes |
 |---|---|---|---|
 | telerouter | built here | `0.0.0.0:8443/tcp`, `5080/udp`, `18000-18199/udp`, `127.0.0.1:47700` | host network; uid 1000, read-only root, `cap_drop: ALL` |
-| whisper | `rhasspy/wyoming-whisper:3.8.1` | `127.0.0.1:10300` | `small-int8` on CPU by default, `--initial-prompt` from `WHISPER_PROMPT` |
+| whisper | `rhasspy/wyoming-whisper:3.8.1` | `127.0.0.1:10300` | `small-int8` on CPU by default, `--initial-prompt` from `WHISPER_PROMPT`. Optional `docker-compose.gpu.yml` (enabled with `COMPOSE_FILE` in `.env`) swaps in a locally built CUDA image (`Dockerfile.gpu` of wyoming-faster-whisper, tag `telerouter-whisper-gpu:3.9.1`) running `large-v3-turbo` int8_float16 on an NVIDIA GPU; whisper-live stays on the CPU |
 | piper | `rhasspy/wyoming-piper:2.5.2` | `127.0.0.1:10200` | downloads voices on first use into `piper-data/` |
 | openwakeword | `rhasspy/wyoming-openwakeword:2.1.0` | `127.0.0.1:10400` | built-in models + `wake-models/*.tflite` |
 | browser (optional, profile `browser`) | built here (`browser/`, `ghcr.io/revocx35/telerouter-browser`) | `127.0.0.1:9230` | headful Chromium under Xvfb (sandbox on via `browser/seccomp-chromium.json`), uid 1000, read-only root, `cap_drop: ALL`; a WebSocket relay to its DevTools port that needs the bearer token in `browser-data/shared/token` (§6.3) |

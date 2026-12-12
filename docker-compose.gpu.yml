@@ -1,0 +1,28 @@
+# Optional: run the answer Whisper (service `whisper`) on an NVIDIA GPU instead of the CPU.
+#
+# Needs the NVIDIA driver and the NVIDIA Container Toolkit on the Docker host, and the GPU image built once -
+# rhasspy publishes no GPU tag (the CUDA image is ~11 GB):
+#   git clone --depth 1 --branch v3.9.1 https://github.com/rhasspy/wyoming-faster-whisper.git
+#   docker build -f wyoming-faster-whisper/Dockerfile.gpu -t telerouter-whisper-gpu:3.9.1 wyoming-faster-whisper
+# Turn it on with   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml   in .env, so a plain
+# `docker compose up -d` uses both files. Remove that line to go back to the CPU model.
+#
+# whisper-live stays on the CPU: tiny-int8 is already fast there, and the live words keep working if the GPU is busy.
+# Keep the model a standard (non-distil) Whisper: distilled checkpoints ignore or break on --initial-prompt.
+services:
+  whisper:
+    image: ${WHISPER_GPU_IMAGE:-telerouter-whisper-gpu:3.9.1}
+    command: ["--model", "${WHISPER_GPU_MODEL:-mobiuslabsgmbh/faster-whisper-large-v3-turbo}",
+              "--compute-type", "${WHISPER_GPU_COMPUTE_TYPE:-int8_float16}", "--beam-size", "1",
+              "--initial-prompt", "${WHISPER_PROMPT:-Hey Jarvis. Call dad. Call mom. Hang up.}"]
+    environment:
+      HF_HOME: /data/hf
+      HOME: /data
+      XDG_CACHE_HOME: /data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
