@@ -329,7 +329,10 @@ message='The deploy finished')"* rings your extension and reads it to you; with 
 what you answered. To pass a message on to a friend (e.g. a WhatsApp contact) in their language:
 *"phone_message(contact='Ali', sender='Alex', language='tr', message='Alex oyuna katılmanı bekliyor.')"*: the
 call opens with "... Size Alex adına bir mesaj iletiyorum" and the reply is transcribed as Turkish (en, tr, de, fr,
-es, it, pt, nl, ru, ar). Agents telerouter runs (Jarvis) also get `new_session`: *"start a new Claude session
+es, it, pt, nl, ru, ar). Calls to anyone but you need your OK first: the agent asks *"Calling Ali (+90…) on WhatsApp. Do
+you approve?"* and telerouter only lets the call through after your yes (said, typed, or tapped on a smart screen,
+which shows the question with Yes / No). Your own extension (*Ring me first*) needs none; switch it off under
+*Voice & calls*. Agents telerouter runs (Jarvis) also get `new_session`: *"start a new Claude session
 called pokerbot in projects/pokerbot"* starts a fresh Claude Code (or Hermes) in a new tmux session on a
 machine and connects you to it. Allow it per machine (*Agents & machines → edit → New sessions*; off by
 default), with the model and permission mode new sessions get.

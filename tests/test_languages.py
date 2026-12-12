@@ -31,3 +31,12 @@ def test_every_language_has_a_voice_and_phrases():
 def test_intro_without_language_is_the_old_english_one():
     assert languages.intro("", "Jarvis") == "Hello, this is Jarvis with a message."
     assert languages.intro("", "Jarvis", "Salih") == "Hello, this is Jarvis, with a message from Salih."
+
+
+@pytest.mark.parametrize("text,want", [("yes", "yes"), ("Yes, call him.", "yes"), ("evet", "yes"),
+                                       ("tamam ara", "yes"), ("go ahead", "yes"), ("okay!", "yes"),
+                                       ("no", "no"), ("hayır", "no"), ("don't call him", "no"),
+                                       ("yes... no wait", "no"), ("what's the weather", ""), ("", "")])
+def test_owner_answer(text, want):
+    from telerouter.approval import answer
+    assert answer(text) == want

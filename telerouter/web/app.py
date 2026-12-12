@@ -2293,9 +2293,13 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                     if conn.display:
                         await conn.send_json(screensmod.message(engine, client.id))
                         screensmod.calendar_soon(engine, client.id)
+                        await engine.mcp.show_open_approvals(conn)
                     vs = engine.speaker_for_mic(client.id)
                     if vs and conn.device_stt:    # the phone connects the moment it hears "Hey Jarvis"
                         engine.voice.phone_woke(vs)
+                elif t == "approval_answer":      # the owner tapped Yes/No on the screen (approval.py)
+                    if conn.display:
+                        engine.mcp.screen_answer(client.id, obj)
                 elif t == "display_size":         # the smart display page's size, for the layout editor
                     if conn.display:
                         screensmod.set_size(engine, client.id, obj.get("width"), obj.get("height"))

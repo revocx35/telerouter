@@ -1528,6 +1528,7 @@ async function voice(main) {
       field("PIN before talking to the agent (DTMF)", inp("agent_call_pin", c.agent_call_pin, { placeholder: "none", inputmode: "numeric" })),
       field("Longest call (min)", num("max_call_minutes", c.max_call_minutes))),
     chk("announce_calls", c.announce_calls, "Say \"Calling …\" on the speaker before ringing"),
+    chk("confirm_calls", c.confirm_calls, "Agents ask me \"Calling … (number), do you approve?\" and only call after my yes (not needed for my own extension under Ring me first)"),
     el("div", { class: "form2" },
       field("Ring me first", sel("ring_first_contact", c.ring_first_contact,
         [["", "— off —"], ...pbxContacts.map(x => [x.id, `${x.alias || x.name} (${x.number})`])]),

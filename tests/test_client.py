@@ -1,6 +1,7 @@
 """Speaker client pieces that run without sound hardware."""
 
 import hashlib
+import json
 import ssl
 import threading
 
@@ -724,3 +725,44 @@ def test_display_runs_camera_sections_and_hides_their_credentials():
     d._streams.clear()
     d._sync_feeds()
     assert not d.feeds
+
+
+@pytest.mark.asyncio
+async def test_display_shows_a_call_approval_and_sends_the_tap_only_with_its_token():
+    from telerouter_client.display import Display
+    port = _free_port()
+    d = Display("127.0.0.1", port)
+    sent = []
+    d.on_approval = lambda aid, token, ans: sent.append((aid, token, ans))
+    await d.start()
+    tok = "A" * 22
+    try:
+        d.set_approval({"id": "ab12cd34", "question": "Calling Ali (+905551112233) on WhatsApp. Do you approve?",
+                        "token": tok, "expires_in": 300})
+        assert d.snapshot()["approval"]["question"].startswith("Calling Ali")
+
+        def post(body: bytes, origin=f"http://127.0.0.1:{port}", ctype="application/json"):
+            h = f"POST /approval HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {len(body)}\r\n"
+            if origin:
+                h += f"Origin: {origin}\r\n"
+            if ctype:
+                h += f"Content-Type: {ctype}\r\n"
+            return _http(port, (h + "\r\n").encode() + body)
+        good = json.dumps({"id": "ab12cd34", "token": tok, "answer": "yes"}).encode()
+        assert (await post(good, origin="https://evil.example")).startswith(b"HTTP/1.1 403")   # another site
+        assert (await post(good, origin="")).startswith(b"HTTP/1.1 403")
+        assert (await post(good, ctype="text/plain")).startswith(b"HTTP/1.1 415")   # a simple cross-site POST
+        assert (await post(b"x" * 600)).startswith(b"HTTP/1.1 413")
+        wrong = json.dumps({"id": "ab12cd34", "token": "B" * 22, "answer": "yes"}).encode()
+        assert (await post(wrong)).startswith(b"HTTP/1.1 409")
+        assert sent == [] and d.approval is not None
+        assert (await post(good)).startswith(b"HTTP/1.1 204")
+        assert sent == [("ab12cd34", tok, "yes")] and d.approval is None
+        assert (await post(good)).startswith(b"HTTP/1.1 409")                 # answered once only
+        d.set_approval({"id": "ef56", "question": "q", "token": tok, "expires_in": 300})
+        d.clear_approval("ef56")                                               # answered by voice elsewhere
+        assert d.snapshot()["approval"] is None
+        d.set_approval({"id": "bad id!", "question": "q", "token": tok})           # junk from the wire is ignored
+        assert d.approval is None
+    finally:
+        await d.stop()

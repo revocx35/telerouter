@@ -19,11 +19,19 @@ sections are frames: only their origins are allowed (`frame-src`), sandboxed, no
 sections are viewed by this client itself (vnc.py, camera.py) and handed to the page as PNG/JPEG pictures on
 `/feed/<section id>`; their credentials never reach the page. The VNC
 password never reaches the page. The page reports its size on `/size` so the editor in the web UI can match it.
+
+Call approval (client 0.17, server 0.35): when an agent asks the owner's OK to call someone, the server sends the
+question (`approval`); the page shows it with Yes / No. The one state-changing request this listener takes is
+`POST /approval` with {id, token, answer}: it must carry the per-question random token the page got over `/events`,
+an Origin of this listener and `Content-Type: application/json` (so a web page elsewhere can neither read the token
+nor send a simple cross-site POST); the body is at most 512 bytes. The answer goes to the server over the client's
+own authenticated WebSocket, where the token is checked again.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import json
 import logging
@@ -199,6 +207,8 @@ class Display:
         self.feeds: dict = {}                    # section id -> VncViewer / RtspViewer (only while a page is open)
         self.size: tuple[int, int] | None = None
         self.on_size = None                      # callback(width, height): the session tells the server
+        self.approval: dict | None = None        # {id, question, token, until}: an agent asks to call someone
+        self.on_approval = None                  # callback(id, token, answer): the session tells the server
         names = {host, "localhost", "127.0.0.1", "[::1]"} if loopback(host) else {host}
         self._hosts = {f"{n}:{port}" for n in names}
 
@@ -206,7 +216,46 @@ class Display:
     def snapshot(self) -> dict:
         return {"type": "snapshot", "name": self.name, "assistant": self.assistant, "connected": self.connected,
                 "state": self.state, "turns": self.turns, "partial": self.partial, "screen": self.screen, "font_family": self.font_family,
-                "tasks": self.tasks, "calendars": self.calendars, "frames": self.frame_origins()}
+                "tasks": self.tasks, "calendars": self.calendars, "frames": self.frame_origins(),
+                "approval": self._approval_ev()}
+
+    # -- call approval -----------------------------------------------------------------------------
+    def _approval_ev(self) -> dict | None:
+        a = self.approval
+        if a and time.time() >= a["until"]:
+            self.approval = a = None
+        if not a:
+            return None
+        return {"id": a["id"], "question": a["question"], "token": a["token"],
+                "expires_in": max(1, int(a["until"] - time.time()))}
+
+    def set_approval(self, msg: dict) -> None:
+        aid, token = str(msg.get("id") or ""), str(msg.get("token") or "")
+        if not PANEL_ID_RE.match(aid) or not re.match(r"^[A-Za-z0-9_-]{16,64}$", token):
+            return
+        self.approval = {"id": aid, "question": str(msg.get("question") or "")[:300], "token": token,
+                         "until": time.time() + _num(msg.get("expires_in"), 1, 600, 300)}
+        self._wake_screen(force=True)
+        self._push({"type": "approval", "approval": self._approval_ev()})
+
+    def clear_approval(self, aid: str) -> None:
+        if self.approval and self.approval["id"] == str(aid):
+            self.approval = None
+            self._push({"type": "approval", "approval": None})
+
+    def answer_approval(self, aid: str, token: str, answer: str) -> bool:
+        a = self.approval
+        if not a or answer not in ("yes", "no") or a["id"] != aid or time.time() >= a["until"] or \
+                not hmac.compare_digest(a["token"].encode(), token.encode()) or self.on_approval is None:
+            return False
+        try:
+            self.on_approval(aid, token, answer)
+        except Exception:
+            log.exception("display: could not send the answer")
+            return False
+        self.approval = None
+        self._push({"type": "approval", "approval": None})
+        return True
 
     def set_screen(self, msg: dict) -> None:
         """The server's `display` message: settings + home-screen layout (+ VNC/camera credentials, kept here)."""
@@ -309,12 +358,12 @@ class Display:
         self.turns = (self.turns + [turn])[-KEEP_TURNS:]
         self._push({"type": "transcript", **turn})
 
-    def _wake_screen(self) -> None:
+    def _wake_screen(self, force: bool = False) -> None:
         """Run the --display-on-listen command (e.g. switch the panel on) when a turn starts listening."""
         if not self.on_listen:
             return
         now = time.monotonic()
-        if now - self._last_on_listen < ON_LISTEN_MIN_GAP_S:
+        if not force and now - self._last_on_listen < ON_LISTEN_MIN_GAP_S:
             return
         self._last_on_listen = now
         try:
@@ -373,9 +422,11 @@ class Display:
                     headers[k.strip().lower()] = v.strip()
             if headers.get("host", "") not in self._hosts:
                 return await self._send(writer, 403, b"forbidden")
+            path, _, query = target.partition("?")
+            if method == "POST" and path == "/approval":
+                return await self._approval_post(reader, writer, headers)
             if method not in ("GET", "HEAD"):
                 return await self._send(writer, 405, b"method not allowed", extra={"Allow": "GET, HEAD"})
-            path, _, query = target.partition("?")
             if path == "/events" and method == "GET":
                 return await self._events(writer)
             if path.startswith(("/feed/", "/vnc/")):
@@ -398,6 +449,28 @@ class Display:
                 writer.close()
             except Exception:
                 pass
+
+    async def _approval_post(self, reader, writer, headers: dict) -> None:
+        """Yes / No tapped on the page. Same-origin JSON only, with the question's token (see the module doc)."""
+        if headers.get("origin", "") not in {f"http://{h}" for h in self._hosts}:
+            return await self._send(writer, 403, b"forbidden")
+        if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return await self._send(writer, 415, b"json only")
+        try:
+            n = int(headers.get("content-length", ""))
+        except ValueError:
+            return await self._send(writer, 411, b"length required")
+        if not 0 < n <= 512:
+            return await self._send(writer, 413, b"too large")
+        try:
+            body = json.loads(await asyncio.wait_for(reader.readexactly(n), 5.0))
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError, ConnectionError):
+            return await self._send(writer, 400, b"bad request")
+        if not isinstance(body, dict):
+            return await self._send(writer, 400, b"bad request")
+        ok = self.answer_approval(str(body.get("id") or "")[:32], str(body.get("token") or "")[:64],
+                                  str(body.get("answer") or ""))
+        await self._send(writer, 204 if ok else 409, b"" if ok else b"no such question")
 
     def _report_size(self, w: str, h: str) -> None:
         try:
@@ -436,7 +509,8 @@ class Display:
     @staticmethod
     def _headers(status: int, ctype: str, length: int | None, extra: dict | None = None) -> bytes:
         reason = {200: "OK", 204: "No Content", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
-                  405: "Method Not Allowed", 503: "Service Unavailable"}.get(status, "OK")
+                  405: "Method Not Allowed", 409: "Conflict", 411: "Length Required", 413: "Content Too Large",
+                  415: "Unsupported Media Type", 503: "Service Unavailable"}.get(status, "OK")
         h = {
             "Content-Type": ctype,
             "Cache-Control": "no-store",
@@ -513,6 +587,13 @@ PAGE = """<!doctype html>
     <div id="orb" class="orb"><span></span><span></span><span></span></div>
     <div id="status"></div>
     <div id="turns"></div>
+  </section>
+  <section id="ask" hidden role="alertdialog" aria-labelledby="askq">
+    <div class="askbox">
+      <div id="askq"></div>
+      <div class="askbtns"><button id="askyes" type="button">Yes</button><button id="askno" type="button">No</button></div>
+      <div id="askleft"></div>
+    </div>
   </section>
 </main>
 </body>
@@ -657,6 +738,18 @@ body.s-call .orb span:first-child, body.s-ringing .orb span:first-child { opacit
 @keyframes spin { to { transform:rotate(360deg); } }
 @keyframes wave { 0%,100% { transform:scale(.7); opacity:.25; } 50% { transform:scale(1); opacity:.9; } }
 @keyframes rise { from { transform:translateY(1.5vh); opacity:0; } to { transform:none; opacity:1; } }
+#ask { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center;
+  background:rgba(3,5,10,.94); cursor:auto; }
+#ask[hidden] { display:none; }
+.askbox { background:var(--bot); border:.25vh solid var(--accent); border-radius:3vh; padding:5vh 5vw;
+  max-width:80vw; text-align:center; }
+#askq { font-size:4.4vh; line-height:1.3; margin-bottom:5vh; overflow-wrap:break-word; }
+.askbtns { display:flex; gap:4vw; justify-content:center; }
+.askbtns button { font:inherit; font-size:4.4vh; font-weight:600; min-width:22vw; padding:2.6vh 3vw; border:0;
+  border-radius:2vh; cursor:pointer; color:#04110b; background:var(--speak); }
+.askbtns button#askno { background:var(--off); color:#fff; }
+.askbtns button:disabled { opacity:.5; cursor:default; }
+#askleft { margin-top:3vh; font-size:2.2vh; color:var(--dim); }
 """
 
 JS = r"""
@@ -669,6 +762,10 @@ JS = r"""
                            hour12: false, date: true }, panels: [] };
   var body = document.body, turnsEl = document.getElementById("turns"), statusEl = document.getElementById("status");
   var nameEl = document.getElementById("name"), dot = document.getElementById("dot");
+  var askEl = document.getElementById("ask"), askQ = document.getElementById("askq"),
+      askLeft = document.getElementById("askleft"), askYes = document.getElementById("askyes"),
+      askNo = document.getElementById("askno");
+  var ask = null, askTimer = 0;
   var clockEl = document.getElementById("clock"), panelsEl = document.getElementById("panels");
   var state = "offline", turns = [], lastActivity = 0, assistant = "Assistant", partial = "";
   var screen = DEFAULT, tasks = {}, calendars = {}, built = {};          // built: section id -> { key, root, update, stop }
@@ -1099,6 +1196,36 @@ JS = r"""
     applyScreen(fontFamily);
   }
 
+  // ---- call approval: "Calling X (number)... Do you approve?" with Yes / No ---------------------------------
+  function showAsk(a) {
+    clearInterval(askTimer);
+    ask = a ? { id: a.id, token: a.token, until: Date.now() + a.expires_in * 1000 } : null;
+    if (!ask) { askEl.hidden = true; return; }
+    askQ.textContent = a.question || "";
+    askYes.disabled = askNo.disabled = false;
+    askEl.hidden = false;
+    function left() {
+      var s = Math.round((ask.until - Date.now()) / 1000);
+      if (s <= 0) { showAsk(null); return; }
+      askLeft.textContent = "Expires in " + Math.floor(s / 60) + ":" + pad(s % 60);
+    }
+    left();
+    askTimer = setInterval(left, 1000);
+  }
+  function answer(yes) {
+    if (!ask) return;
+    askYes.disabled = askNo.disabled = true;
+    fetch("/approval", { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+                         body: JSON.stringify({ id: ask.id, token: ask.token, answer: yes ? "yes" : "no" }) })
+      .then(function (r) {
+        if (r.ok || r.status === 409) showAsk(null);
+        else askYes.disabled = askNo.disabled = false;
+      })
+      .catch(function () { askYes.disabled = askNo.disabled = false; });
+  }
+  askYes.addEventListener("click", function () { answer(true); });
+  askNo.addEventListener("click", function () { answer(false); });
+
   // ---- events ------------------------------------------------------------------------------------------------
   function handle(ev) {
     if (ev.type === "snapshot") {
@@ -1112,6 +1239,9 @@ JS = r"""
       setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars);
       renderTurns();
       setState(ev.connected ? ev.state : "offline");
+      showAsk(ev.approval || null);
+    } else if (ev.type === "approval") {
+      showAsk(ev.approval || null);
     } else if (ev.type === "screen") {
       // a website from a new origin needs a new CSP: load the page again (it is served with the new one)
       if (frames !== null && (ev.frames || []).join(" ") !== frames) { location.reload(); return; }

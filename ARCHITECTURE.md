@@ -685,6 +685,25 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | classroom_assignments | a Classroom box | assignments as data (ref, course, title, due, state, url) for linking and checking (§6.3, also `/v1/classroom`) |
 | classroom_list_accounts, classroom_list_courses, classroom_upcoming, classroom_list_coursework, classroom_get_coursework, classroom_list_announcements, classroom_list_materials, classroom_list_teachers | a Classroom box | read-only Classroom: classes, homework due/overdue with the student's submission state, one assignment in full, stream posts, materials, teachers (§6.3) |
 
+**Call approval** (0.35, `approval.py`): an agent may call nobody but the owner without the owner's yes. The first
+connect_call / phone_message / start_voice_call for such a contact dials nothing: it files an approval (random id,
+5 min, bound to the token and the contact) and fails with the question "Calling Ali (+90…) on WhatsApp. Do you
+approve?". The agent asks it and ends its turn. Its retry with `approval=<id>` passes only if the owner answered yes:
+either the turn telerouter delivered to that agent *after* the question (voice, the owner's own phone, a chat, the web
+UI; not a scheduled task, not another caller) reads as yes (`approval.answer`, English/Turkish, a "no" word wins), or
+the owner tapped Yes on a smart screen. A no (said or tapped) refuses and uses the approval up. Exempt: the
+"ring me first" contact (the owner's own phone, so notifications keep working) and PBX feature codes (`*43`).
+`CallSettings.confirm_calls` (Voice & calls page) switches it off. Limit: a token that is not an agent telerouter runs
+has no turns telerouter sees, so its retry with the id is accepted (the person types straight into that client).
+
+Smart screens: every connected display gets `{"type":"approval","id","question","token","expires_in"}` and shows a
+Yes / No dialog (also to a display that connects later); `approval_done` hides it once answered anywhere. The page
+posts the tap to its own client (`POST /approval` on the loopback listener: Origin must be the listener, JSON only,
+≤ 512 bytes, the per-question 128-bit token required), which forwards `approval_answer {id, token, answer}` over its
+authenticated WebSocket; the server checks the token again (constant time) and only from display clients. Then the
+agent is told: as the owner's words ("Yes, call Ali.") on that screen's speaker when it belongs to the same agent and
+is free or listening, otherwise as a message turn whose reply is shown on the screen.
+
 **Calls in other languages** (0.34): the person an agent calls for the owner may speak another language.
 `voice/languages.py` maps a code or name ("tr", "Turkish", "Türkçe") to a Piper voice, the Whisper language and the
 few sentences telerouter says itself (intro, goodbye); the agent writes the message in that language. The setting
@@ -939,6 +958,7 @@ integration tokens, SSH key).
 | Rogue speaker client | needs an enrollment code (single use, 15 min, throttled); WebSocket frames size/rate capped; max clients |
 | Eavesdropping on Cast speaker audio | Cast receivers fetch media only over plain HTTP (no publicly trusted certificate on a LAN): what a Cast output plays (answers, announcements; never live calls or microphone audio) crosses the LAN unencrypted. Single-use 128-bit URLs, served only to that device's address, withdrawn after playback / 60 s; the listener runs only once a Cast output is used. The Cast control channel is TLS but unauthenticated (device certificates are self-signed and rotate; Cast device auth is not implemented), so a LAN attacker who impersonates the device can get those URLs too. Don't use Cast outputs for private answers on an untrusted network |
 | Rogue Cast device address | admin-only; telerouter only sends control messages and serves the offered WAV to it; mDNS updates the address only for the stored device id |
+| An agent calling people on its own (prompt injection, misheard request) | calls to anyone but the owner need the owner's yes, checked by telerouter against the owner's next turn or a screen tap, not the agent's word; single-use, 5 min, bound to token + contact; a screen tap needs the per-question token, same-origin JSON on a loopback listener, and arrives over the display's authenticated WebSocket |
 | Spoofed SIP INVITEs | PBX account only from the PBX's IP; direct address is a 128-bit secret and only from linked integrations' IPs; unknown callers rejected; optional DTMF PIN before the agent; wa2sip/cam2sip tickets are single-use, 30 s, bound to the requesting IP |
 | Spoofed caller ID on the PBX | caller policy per contact; use the agent PIN if the PBX takes calls from outside |
 | A voice request makes the agent do harm | the agent runs with the permission mode you choose (default `auto`); permission prompts are announced, never auto-approved; the agent instructions forbid calling anyone not asked for; MCP tokens can be limited to contacts/speakers |

@@ -169,6 +169,17 @@ class Session:
             def size(w: int, h: int) -> None:
                 asyncio.get_running_loop().create_task(send_size(w, h))
             self.display.on_size = size
+
+            async def send_answer(aid: str, token: str, answer: str) -> None:
+                try:
+                    await ws.send(json.dumps({"type": "approval_answer", "id": aid, "token": token,
+                                              "answer": answer}))
+                except Exception:
+                    log.warning("could not send the approval answer")
+
+            def approval(aid: str, token: str, answer: str) -> None:
+                asyncio.get_running_loop().create_task(send_answer(aid, token, answer))
+            self.display.on_approval = approval
             if self.display.size:
                 await ws.send(json.dumps({"type": "display_size", "width": self.display.size[0],
                                           "height": self.display.size[1]}))
@@ -204,9 +215,16 @@ class Session:
                 elif t == "display":
                     if self.display is not None:
                         self.display.set_screen(obj)
+                elif t == "approval":
+                    if self.display is not None:
+                        self.display.set_approval(obj)
+                elif t == "approval_done":
+                    if self.display is not None:
+                        self.display.clear_approval(str(obj.get("id") or ""))
                 elif t == "ping":
                     await ws.send(json.dumps({"type": "pong"}))
         finally:
             sender.cancel()
             if self.display is not None:
                 self.display.on_size = None
+                self.display.on_approval = None

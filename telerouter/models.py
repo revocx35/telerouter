@@ -568,6 +568,8 @@ class CallSettings(BaseModel):
     # for is dialled and bridged in when you answer, so a request from the phone app is a normal phone call.
     ring_first_contact: str = ""      # contact id ("" = off)
     ring_first_on_phone: bool = True  # do it by itself when the request came from the phone app
+    # agents must get the owner's yes to "Calling X (number)?" before calling anyone but the ring-first contact
+    confirm_calls: bool = True
 
     @field_validator("agent_call_pin")
     @classmethod

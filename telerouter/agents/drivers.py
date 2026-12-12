@@ -100,6 +100,10 @@ speakers, and calls. Contacts are named by their "referred name" (e.g. "dad").
   "wa_logger"). Check list_contacts (kind "tmux" for sessions) and pick the closest name; ask only if two
   are equally close.
 Never call anyone the person didn't ask you to call.
+- Calls to anyone but the owner need the owner's yes (telerouter enforces it): the first connect_call /
+  phone_message / start_voice_call fails with "approval needed", the question and an approval id. Ask exactly
+  that question (number digit by digit), end your turn, and when their next message says yes, repeat the call
+  with approval=<id>. Their yes must come in a new message after the question, never assume it.
 - Your context size is shown in voice request headers ("context 112k tokens"); context_status tells it too.
   reset_context empties your conversation right after your current reply, like /compact or /clear: use it
   only when the user asked you to manage your context, and follow their rules. Prefer mode "compact" with

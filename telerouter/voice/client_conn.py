@@ -36,6 +36,9 @@ Wire protocol (WebSocket, wss://.../ws/client, `Authorization: Bearer <client to
                            {"type": "display", "screen", "font_family", "tasks"}  (hello "display": true, 0.23):
                            the smart display's settings + home-screen layout (screens.py)
   client -> server  text   {"type": "display_size", "width", "height"}  (display clients) the page's size
+  server -> client  text   {"type": "approval", "id", "question", "token", "expires_in"} / {"type": "approval_done",
+                           "id"}  (display clients, 0.35) an agent asks the owner's OK for a call: show Yes / No
+  client -> server  text   {"type": "approval_answer", "id", "token", "answer": "yes"|"no"}  the owner tapped it
 """
 
 from __future__ import annotations

@@ -80,6 +80,10 @@ class FakeEngine:
         self.machine_rts = {}
         self.calls = FakeCalls()
         self.rts = {}
+        self.clients = {}
+
+    def speaker_for_mic(self, client_id):
+        return None
 
     @property
     def agents(self):
@@ -121,6 +125,7 @@ def mcp():
     full, limited = new_token("trm_"), new_token("trm_")
     cfg.mcp_tokens = [McpToken(name="full", token_hash=token_hash(full)),
                       McpToken(name="limited", token_hash=token_hash(limited), scopes=["contacts"], contacts=["c2"])]
+    cfg.calls.confirm_calls = False             # the approval step has its own tests below
     server = McpServer(e)
     server.full, server.limited = full, limited
     return server
@@ -389,3 +394,171 @@ async def test_phone_message_refuses_an_unknown_language_before_dialling(mcp):
                                        "arguments": {"contact": "Ayşe", "message": "hi", "language": "klingon"}}})
     assert r["result"]["isError"] and "unsupported language" in r["result"]["content"][0]["text"]
     assert not getattr(mcp.engine.calls, "messages", [])
+
+
+# -- call approval (0.35): nothing rings for anyone but the owner until the owner said yes --------------------
+
+class FakeDisplay:
+    display = True
+    name = "iMac"
+
+    def __init__(self):
+        self.sent, self.texts = [], []
+
+    async def send_json(self, obj):
+        self.sent.append(obj)
+
+    def send_text(self, role, text, say=""):
+        self.texts.append((role, text))
+
+
+def _agent_token(mcp, agent_id="a1"):
+    raw = new_token("trm_")
+    mcp.engine.store.config.mcp_tokens.append(McpToken(name="agent Jarvis", token_hash=token_hash(raw),
+                                                       agent_id=agent_id))
+    return raw
+
+
+def _turn(text, kind="speaker", started=None, call_id=""):
+    from telerouter.agents.runtime import Source
+    import time as _t
+    return SimpleNamespace(text=text, started=started or _t.time() + 1, source=Source(kind, "x", call_id=call_id))
+
+
+async def _pm(mcp, token, **args):
+    _, r = await call(mcp, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": "phone_message",
+                                       "arguments": {"contact": "Ayşe", "message": "Salih is waiting.", **args}}},
+                      token=token)
+    return r["result"], r["result"]["content"][0]["text"]
+
+
+def _approval_id(text):
+    import re as _re
+    return _re.search(r"approval='([0-9a-f]+)'", text).group(1)
+
+
+async def test_a_call_to_a_friend_waits_for_the_owners_yes(mcp):
+    mcp.engine.store.config.calls.confirm_calls = True
+    tok = _agent_token(mcp)
+    rt = FakeRt(None)
+    rt.pending = None
+    mcp.engine.rts["a1"] = rt
+    res, text = await _pm(mcp, tok)
+    assert res["isError"] and text.startswith("approval needed, nothing was dialled")
+    assert '"Calling Ayşe (+905551112233) on WhatsApp. Do you approve?"' in text
+    assert not getattr(mcp.engine.calls, "messages", [])
+    aid = _approval_id(text)
+    # the agent tries again in the same turn, without asking: refused
+    rt.pending = _turn("call Ayşe and tell her I'm waiting", started=1.0)
+    res, text = await _pm(mcp, tok, approval=aid)
+    assert res["isError"] and text.startswith("no yes from the owner yet")
+    # a scheduled task's turn or another caller's phone call can't say yes for the owner
+    rt.pending = _turn("yes", kind="schedule")
+    assert (await _pm(mcp, tok, approval=aid))[0]["isError"]
+    # a made-up id, or one for another contact, is refused
+    assert "unknown or expired" in (await _pm(mcp, tok, approval="deadbeef"))[1]
+    # the owner's next message says yes (in Turkish): the call goes out, once
+    rt.pending = _turn("evet")
+    res, _ = await _pm(mcp, tok, approval=aid)
+    assert not res.get("isError"), res
+    assert [m[0] for m in mcp.engine.calls.messages] == ["c2"]
+    assert "unknown or expired" in (await _pm(mcp, tok, approval=aid))[1]    # used up
+
+
+async def test_the_owner_saying_no_stops_the_call(mcp):
+    mcp.engine.store.config.calls.confirm_calls = True
+    tok = _agent_token(mcp)
+    rt = FakeRt(None)
+    rt.pending = None
+    mcp.engine.rts["a1"] = rt
+    aid = _approval_id((await _pm(mcp, tok))[1])
+    rt.pending = _turn("no, don't call her")
+    res, text = await _pm(mcp, tok, approval=aid)
+    assert res["isError"] and "the owner said no" in text
+    assert not getattr(mcp.engine.calls, "messages", [])
+
+
+async def test_the_owners_own_phone_and_feature_codes_need_no_approval(mcp):
+    cfg = mcp.engine.store.config
+    cfg.calls.confirm_calls = True
+    cfg.calls.ring_first_contact = "c1"                     # "dad" here plays the owner's own extension
+    cfg.contacts.append(Contact(id="c9", kind="pbx", name="echo test", number="*43"))
+    for who in ("dad", "echo test"):
+        _, r = await call(mcp, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "phone_message", "arguments": {"contact": who, "message": "hi"}}})
+        assert not r["result"].get("isError"), r
+    assert [m[0] for m in mcp.engine.calls.messages] == ["c1", "c9"]
+    cfg.calls.confirm_calls = False                          # switched off: no question at all
+    assert not (await _pm(mcp, mcp.full))[0].get("isError")
+
+
+async def test_connect_call_and_start_voice_call_ask_too(mcp):
+    mcp.engine.store.config.calls.confirm_calls = True
+    for name, args in (("connect_call", {"contact": "Ayşe", "speaker": "Kitchen"}),
+                       ("start_voice_call", {"contact": "Ayşe"})):
+        _, r = await call(mcp, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": name, "arguments": args}})
+        assert r["result"]["isError"] and "approval needed" in r["result"]["content"][0]["text"]
+    assert mcp.engine.calls.to_speaker == []
+
+
+async def test_smart_screens_show_the_question_and_a_tap_answers_it(mcp):
+    mcp.engine.store.config.calls.confirm_calls = True
+    tok = _agent_token(mcp)
+    rt = FakeRt(None)
+    rt.pending = None
+    asked = []
+
+    async def ask(text, source, on_note=None, timeout=None):
+        asked.append((text, source.kind))
+        return "Calling Ayşe now."
+    rt.ask = ask
+    mcp.engine.rts["a1"] = rt
+    screen = FakeDisplay()
+    mcp.engine.clients["d1"] = screen
+    import asyncio as _a
+    aid = _approval_id((await _pm(mcp, tok))[1])
+    await _a.sleep(0)
+    shown = [m for m in screen.sent if m["type"] == "approval"]
+    assert shown and shown[0]["id"] == aid and shown[0]["question"].startswith("Calling Ayşe (+905551112233)")
+    token = shown[0]["token"]
+    assert len(token) >= 20
+    # a display that connects later still gets the open question
+    late = FakeDisplay()
+    await mcp.show_open_approvals(late)
+    assert late.sent[0]["id"] == aid
+    # a wrong token or answer does nothing
+    assert not mcp.screen_answer("d1", {"id": aid, "token": "x" * 22, "answer": "yes"})
+    assert not mcp.screen_answer("d1", {"id": aid, "token": token, "answer": "maybe"})
+    assert mcp.screen_answer("d1", {"id": aid, "token": token, "answer": "yes"})
+    assert not mcp.screen_answer("d1", {"id": aid, "token": token, "answer": "no"})     # once only
+    await _a.sleep(0.05)
+    assert {"type": "approval_done", "id": aid} in screen.sent
+    assert asked and asked[0][0].startswith("Yes, call Ayşe.") and asked[0][1] == "message"   # the agent is told
+    assert ("assistant", "Calling Ayşe now.") in screen.texts
+    res, _ = await _pm(mcp, tok, approval=aid)              # its retry goes through on the tap alone
+    assert not res.get("isError"), res
+    assert [m[0] for m in mcp.engine.calls.messages] == ["c2"]
+
+
+async def test_a_no_tapped_on_the_screen_refuses_the_call(mcp):
+    mcp.engine.store.config.calls.confirm_calls = True
+    tok = _agent_token(mcp)
+    rt = FakeRt(None)
+    rt.pending = None
+
+    async def ask(text, source, on_note=None, timeout=None):
+        return ""
+    rt.ask = ask
+    mcp.engine.rts["a1"] = rt
+    screen = FakeDisplay()
+    mcp.engine.clients["d1"] = screen
+    import asyncio as _a
+    aid = _approval_id((await _pm(mcp, tok))[1])
+    await _a.sleep(0)
+    token = screen.sent[0]["token"]
+    assert mcp.screen_answer("d1", {"id": aid, "token": token, "answer": "no"})
+    rt.pending = _turn("yes")                               # a later "yes" can't undo the tapped No
+    res, text = await _pm(mcp, tok, approval=aid)
+    assert res["isError"] and "the owner said no" in text

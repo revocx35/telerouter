@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import difflib
+import hmac
 import json
 import re
 import logging
@@ -22,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import __version__
+from .approval import Approvals, answer as approval_answer, spoken_number
 from .classroom import CLASSROOM_INSTRUCTIONS, DRAFT_INSTRUCTIONS
 from .gmail import EMAIL_INSTRUCTIONS
 from .memory import MemError, Who
@@ -65,7 +67,9 @@ INSTRUCTIONS = (
     "language also passes on a message from the owner to a friend (e.g. on WhatsApp) in that friend's language. "
     "announce/ask_speaker use a speaker. "
     "send_message writes a text message to the owner's Telegram. "
-    "Only call people the user asked you to call.")
+    "Only call people the user asked you to call. Calling someone other than the owner needs the owner's yes: the "
+    "call tool then fails with the question to ask ('Calling X (number)... Do you approve?') and an approval id; ask "
+    "it, wait for their answer, and only after a yes repeat the call with approval=<id>.")
 
 MEMORY_INSTRUCTIONS = (
     "Shared memory: the owner runs several agents (Claude Code, Hermes, ...) on the same servers and repos, and "
@@ -98,6 +102,9 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
 
 
 S = {"type": "string"}
+APPROVAL = {"type": "string", "maxLength": 16,
+            "description": "the approval id telerouter gave when it asked for the owner's OK to call this contact; "
+                           "pass it only after the owner said yes to that question"}
 KIND_WORDS = {"pbx": "extension phone desk", "whatsapp": "whatsapp wa mobile", "camera": "camera cameras cam intercom door",
               "tmux": "tmux session terminal project agent claude code"}
 
@@ -106,6 +113,7 @@ class McpServer:
     def __init__(self, engine: "Engine"):
         self.engine = engine
         self.tools: dict[str, Tool] = {}
+        self.approvals = Approvals()
         self._define()
 
     # -- auth / context -------------------------------------------------------------------------------
@@ -124,6 +132,125 @@ class McpServer:
     def _contacts(self, tok: McpToken) -> list[Contact]:
         return [c for c in self.engine.store.config.contacts
                 if c.enabled and not c.missing and tok.allows_contact(c.id)]
+
+    def _needs_approval(self, c: Contact) -> bool:
+        cfg = self.engine.store.config.calls
+        if not cfg.confirm_calls or c.kind not in ("pbx", "whatsapp"):
+            return False
+        if cfg.ring_first_contact and c.id == cfg.ring_first_contact:      # the owner's own phone
+            return False
+        return not (c.kind == "pbx" and c.number.strip().startswith("*"))  # PBX feature codes (echo test)
+
+    def _owner_said(self, tok: McpToken, since: float) -> str:
+        """The owner's answer in the turn the agent works on now: 'yes', 'no' or '' (no answer yet)."""
+        rt = self.engine.agents.get(tok.agent_id) if tok.agent_id else None
+        if rt is None:
+            return "yes"          # a client the person uses directly: nothing telerouter can check (documented)
+        p = rt.pending
+        if p is None or p.started <= since or p.source.kind == "schedule":
+            return ""
+        if p.source.kind == "phone":                 # only the owner's own phone, not another caller
+            me = self.engine.store.config.calls.ring_first_contact
+            call = self.engine.calls.get(p.source.call_id) if p.source.call_id else None
+            if me and (not call or not call.contact or call.contact.id != me):
+                return ""
+        return approval_answer(p.text)
+
+    def _approval_gate(self, tok: McpToken, c: Contact, approval: str, tool: str) -> None:
+        """Nothing rings for someone other than the owner until the owner said yes to 'Calling X (number)?'."""
+        if not self._needs_approval(c):
+            return
+        if approval:
+            a = self.approvals.get(approval.strip(), tok.id, c.id)
+            if a is None:
+                raise ToolError(f"approval '{approval}' is unknown or expired for {c.label}; call {tool} again "
+                                "without approval to ask the owner again")
+            said = a.answer or self._owner_said(tok, a.created)       # a tap on a smart screen counts first
+            if said == "yes":
+                self.approvals.drop(a.id)
+                self._hide_approval(a.id)
+                log.info("call to %s approved by the owner (%s)", c.label, tool)
+                return
+            if said == "no":
+                self.approvals.drop(a.id)
+                self._hide_approval(a.id)
+                raise ToolError(f"the owner said no: do not call {c.label}")
+            raise ToolError(f"no yes from the owner yet. Ask them: \"{a.question}\" and wait for their answer "
+                            f"(a new message from them); call {tool} with approval='{a.id}' only after they say yes")
+        number = spoken_number(c)
+        how = "on WhatsApp" if c.kind == "whatsapp" else "on the phone"
+        question = f"Calling {c.label} ({number}) {how}. Do you approve?" if number else \
+            f"Calling {c.label} {how}. Do you approve?"
+        a, replaced = self.approvals.new(tok.id, c.id, question, c.label)
+        for old in replaced:
+            self._hide_approval(old)
+        self._show_approval(a)
+        raise ToolError(f"approval needed, nothing was dialled. Ask the owner exactly this (say the number digit by "
+                        f"digit when speaking): \"{question}\" Then end your turn and wait. Only if they answer yes, "
+                        f"call {tool} again with the same arguments plus approval='{a.id}'. If they say no, don't call.")
+
+    # -- the question on smart screens (Yes / No) ----------------------------------------------------------
+    def _displays(self):
+        return [c for c in self.engine.clients.values() if getattr(c, "display", False)]
+
+    def _send_displays(self, msg: dict) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for conn in self._displays():
+            loop.create_task(conn.send_json(msg))
+
+    def _show_approval(self, a) -> None:
+        self._send_displays(a.display_msg())
+
+    def _hide_approval(self, aid: str) -> None:
+        self._send_displays({"type": "approval_done", "id": aid})
+
+    async def show_open_approvals(self, conn) -> None:
+        """A display connected: show the questions still waiting for an answer."""
+        for a in self.approvals.open():
+            await conn.send_json(a.display_msg())
+
+    def screen_answer(self, client_id: str, obj: dict) -> bool:
+        """The owner tapped Yes/No on a smart screen (message from that display's own authenticated connection)."""
+        aid, token, ans = str(obj.get("id") or "")[:16], str(obj.get("token") or "")[:64], obj.get("answer")
+        a = self.approvals.by_id(aid)
+        if a is None or a.answer or ans not in ("yes", "no") or not token or \
+                not hmac.compare_digest(a.screen_token.encode(), token.encode()):
+            return False
+        a.answer = ans
+        self._hide_approval(a.id)
+        e = self.engine
+        log.info("call to %s %s on a smart screen", a.label, "approved" if ans == "yes" else "refused")
+        tok = next((t for t in e.store.config.mcp_tokens if t.id == a.token_id), None)
+        agent_id = tok.agent_id if tok else ""
+        if not agent_id:
+            return True                  # a client used directly: its retry with the id is decided by a.answer
+        text = f"Yes, call {a.label}." if ans == "yes" else f"No, don't call {a.label}."
+        fed = next((s for s in e.store.config.speakers if s.mic == client_id), None)
+        agent = e.store.agent_for_speaker(fed) if fed else None
+        vs = e.speaker_for_mic(client_id)
+        if vs is not None and agent is not None and agent.id == agent_id and e.voice.utterance(vs, text):
+            return True                  # the owner's words on that screen's speaker; the answer is spoken there
+        rt = e.agents.get(agent_id)
+        conn = e.clients.get(client_id)
+        if rt is None:
+            return True
+
+        async def tell():
+            from .agents.runtime import Source
+            name = conn.name if conn else "smart"
+            try:
+                reply = await rt.ask(f"{text} (the owner tapped it on the {name} screen)",
+                                     Source("message", f"tap on the {name} screen"))
+            except Exception as ex:      # noqa: BLE001 - the answer is stored; the agent sees it on its retry
+                log.warning("could not tell the agent about the screen answer: %s", ex)
+                return
+            if conn and reply:
+                conn.send_text("assistant", reply)
+        asyncio.get_running_loop().create_task(tell())
+        return True
 
     @staticmethod
     def _language(ref: str) -> str:
@@ -233,9 +360,11 @@ class McpServer:
                     "ring_first": {"type": "boolean",
                                    "description": "ring 'me first' (the person's own extension) and bridge them to the "
                                                   "contact when they answer; omit to let telerouter decide from the "
-                                                  "Calls setting and where the request came from"}},
+                                                  "Calls setting and where the request came from"},
+                    "approval": APPROVAL},
                    ["contact"]))
-        async def connect_call(tok, contact: str, speaker: str = "", ring_first: bool | None = None):
+        async def connect_call(tok, contact: str, speaker: str = "", ring_first: bool | None = None,
+                               approval: str = ""):
             e = self.engine
             c = self._find_contact(tok, contact)
             src = self._source(tok)
@@ -243,6 +372,7 @@ class McpServer:
                 return self._connect_tmux(tok, c, src, speaker)
             if not src:                                   # placed by an agent on its own, not asked by voice now
                 await self._quiet_gate("calls")
+            self._approval_gate(tok, c, approval, "connect_call")
             conn = None
             if speaker:
                 conn = self._find_speaker(tok, speaker)
@@ -291,12 +421,13 @@ class McpServer:
                                  "description": "language to speak and to understand the reply in, e.g. 'tr' or "
                                                 "'Turkish' (" + languages.supported() + "). Write `message` in it. "
                                                 "Default: telerouter's own language."},
+                    "approval": APPROVAL,
                     "wait_for_reply": {"type": "boolean", "default": False},
                     "repeat": {"type": "integer", "minimum": 1, "maximum": 3,
                                "description": "how often to read it; default 1 when waiting for a reply, else 2"}},
                    ["contact", "message"]))
         async def phone_message(tok, contact: str, message: str, wait_for_reply: bool = False, repeat: int = 0,
-                                sender: str = "", language: str = ""):
+                                sender: str = "", language: str = "", approval: str = ""):
             await self._quiet_gate("calls")
             lang = self._language(language)
             repeat = repeat or (1 if wait_for_reply else 2)
@@ -304,6 +435,7 @@ class McpServer:
             c = self._find_contact(tok, contact)
             if c.kind == "camera":
                 raise ToolError("cameras can't take phone messages; use start_voice_call")
+            self._approval_gate(tok, c, approval, "phone_message")
             agent = e.store.agent(tok.agent_id) if tok.agent_id else None
             intro = languages.intro(lang, agent.name if agent else "telerouter", sender)
             res = await e.calls.phone_message(c, message[:2000], wait_for_reply, repeat, tok.id, tok.agent_id, intro,
@@ -316,12 +448,14 @@ class McpServer:
               _obj({"contact": S,
                     "language": {"type": "string", "maxLength": 32,
                                  "description": "language to speak and listen in on this call, e.g. 'tr' ("
-                                                + languages.supported() + "). Default: telerouter's own."}},
+                                                + languages.supported() + "). Default: telerouter's own."},
+                    "approval": APPROVAL},
                    ["contact"]))
-        async def start_voice_call(tok, contact: str, language: str = ""):
+        async def start_voice_call(tok, contact: str, language: str = "", approval: str = ""):
             await self._quiet_gate("calls")
             lang = self._language(language)
             c = self._find_contact(tok, contact)
+            self._approval_gate(tok, c, approval, "start_voice_call")
             s = await self.engine.calls.start_voice_call(c, tok.id, tok.agent_id, lang)
             return {"call_id": s.id, "status": "answered", "to": c.label}
 

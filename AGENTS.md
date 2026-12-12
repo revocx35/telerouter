@@ -111,6 +111,9 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
 - Answer or log anything for an unpaired Telegram chat, or put a bot token in a log line or exception text
   (it is part of the request URL: report `type(e).__name__`).
 - Poll the production API with a stored password, or test-call real WhatsApp contacts or cameras.
+- Let a call to someone other than the owner skip `McpServer._approval_gate` (new calling tools must call it), or
+  accept an approval from an agent's own words: the yes must be the owner's (a turn telerouter delivered after the
+  question, or a tap on a smart screen).
 
 ## Hard-won facts
 
@@ -362,6 +365,13 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   results start with "quiet hours" - phone-alert relies on that prefix (exit 2, no baresip fallback). Desk
   presence = any selected HA binary sensor `on` or changed within `desk_hold_minutes` (HA REST `/api/states`,
   using the URL+token of an agent's HA extra MCP server unless `quiet.ha_url/token` are set; cached 20 s).
+- **Call approval (0.35, `approval.py`)**: the first call tool call files a question and *fails* (nothing dials);
+  the retry with `approval=<id>` passes only when `rt.pending` (the turn the agent works on now) started after the
+  question, is not a scheduled task, comes from the owner's own phone if it is a phone call, and `approval.answer()`
+  reads it as yes ("no" words win: "yes... no wait" = no) — or when a smart screen tap set `Approval.answer`.
+  Tokens without a telerouter-run agent can't be checked (their retry is accepted, documented). Approvals live in
+  memory for 5 min (a restart drops them: the agent just asks again). The MCP test fixture turns
+  `confirm_calls` off; the approval tests turn it on.
 - **Calls in other languages (0.34, `voice/languages.py`)**: a call's `CallSession.language`/`tts_voice` override the
   global voice settings only for that call (`_say`/`_listen` read them). A new language needs a Piper voice name that
   exists in wyoming-piper's `voices.json` (check: `docker run --rm --entrypoint grep rhasspy/wyoming-piper:2.5.2 -o
@@ -432,11 +442,18 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.34.0, 2026-12-12)
+## Status (v0.35.0, 2026-12-12)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.35.0 (2026-12-12, owner: "before calling it asks 'calling (name and number), do you approve' and only calls when
+I say yes" + "the smart screens should also display yes no"): `approval.py` + `McpServer._approval_gate` on
+connect_call / phone_message / start_voice_call (`CallSettings.confirm_calls`, on by default; the ring-first contact
+and `*` feature codes are exempt). Smart screens show the question with Yes / No (client 0.17: `POST /approval` on the
+display listener, token + Origin + JSON checked; `approval_answer` over the WebSocket). 397 tests pass; the dialog was
+checked in headless Chromium at 1280x800 and 390x844.
 
 0.34.0 (2026-12-12, owner: "call my friend and tell him I'm waiting for him to join the game, via wa2sip"):
 `phone_message` takes `sender` (the call opens "... with a message from <sender>") and `language` (`voice/languages.py`:
