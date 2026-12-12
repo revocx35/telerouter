@@ -27,6 +27,7 @@ from .gmail import EMAIL_INSTRUCTIONS
 from .memory import MemError, Who
 from .models import Contact, McpToken
 from .router.calls import CallError
+from .voice import languages
 from .security import bearer, token_matches
 
 if TYPE_CHECKING:
@@ -60,7 +61,9 @@ INSTRUCTIONS = (
     "connect_call links a contact to a speaker (or to the phone caller who asked you); when the person asked "
     "from their phone app it rings their own extension first and bridges the call to them when they answer. "
     "phone_message and "
-    "start_voice_call/say/listen/hang_up let you talk on the phone yourself. announce/ask_speaker use a speaker. "
+    "start_voice_call/say/listen/hang_up let you talk on the phone yourself; phone_message with sender and "
+    "language also passes on a message from the owner to a friend (e.g. on WhatsApp) in that friend's language. "
+    "announce/ask_speaker use a speaker. "
     "send_message writes a text message to the owner's Telegram. "
     "Only call people the user asked you to call.")
 
@@ -121,6 +124,13 @@ class McpServer:
     def _contacts(self, tok: McpToken) -> list[Contact]:
         return [c for c in self.engine.store.config.contacts
                 if c.enabled and not c.missing and tok.allows_contact(c.id)]
+
+    @staticmethod
+    def _language(ref: str) -> str:
+        try:
+            return languages.normalize(ref)
+        except languages.UnknownLanguage as ex:
+            raise ToolError(str(ex)) from None
 
     def _find_contact(self, tok: McpToken, ref: str) -> Contact:
         ref_l = " ".join(ref.lower().split())
@@ -269,31 +279,50 @@ class McpServer:
 
         @tool("phone_message", "calls",
               "Phone a contact and speak a message to them (text-to-speech), optionally wait for a spoken reply, "
-              "then hang up. Blocks until done (up to ~2 minutes). Use for notifications and quick questions.",
+              "then hang up. Blocks until done (up to ~2 minutes). Use for notifications and quick questions, "
+              "also to pass on a message from the owner to someone else (a friend on WhatsApp): then set `sender` "
+              "and write `message` to that person, in their `language`.",
               _obj({"contact": S, "message": S,
+                    "sender": {"type": "string", "maxLength": 60,
+                               "description": "who the message is from (e.g. the owner's first name) when you pass "
+                                              "it on for someone; the call then opens with '... a message from "
+                                              "<sender>'. Leave empty for your own notifications."},
+                    "language": {"type": "string", "maxLength": 32,
+                                 "description": "language to speak and to understand the reply in, e.g. 'tr' or "
+                                                "'Turkish' (" + languages.supported() + "). Write `message` in it. "
+                                                "Default: telerouter's own language."},
                     "wait_for_reply": {"type": "boolean", "default": False},
                     "repeat": {"type": "integer", "minimum": 1, "maximum": 3,
                                "description": "how often to read it; default 1 when waiting for a reply, else 2"}},
                    ["contact", "message"]))
-        async def phone_message(tok, contact: str, message: str, wait_for_reply: bool = False, repeat: int = 0):
+        async def phone_message(tok, contact: str, message: str, wait_for_reply: bool = False, repeat: int = 0,
+                                sender: str = "", language: str = ""):
             await self._quiet_gate("calls")
+            lang = self._language(language)
             repeat = repeat or (1 if wait_for_reply else 2)
             e = self.engine
             c = self._find_contact(tok, contact)
             if c.kind == "camera":
                 raise ToolError("cameras can't take phone messages; use start_voice_call")
             agent = e.store.agent(tok.agent_id) if tok.agent_id else None
-            intro = f"Hello, this is {agent.name if agent else 'telerouter'} with a message."
-            res = await e.calls.phone_message(c, message[:2000], wait_for_reply, repeat, tok.id, tok.agent_id, intro)
-            return {"to": c.label, **res}
+            intro = languages.intro(lang, agent.name if agent else "telerouter", sender)
+            res = await e.calls.phone_message(c, message[:2000], wait_for_reply, repeat, tok.id, tok.agent_id, intro,
+                                              lang)
+            return {"to": c.label, **({"language": lang} if lang else {}), **res}
 
         @tool("start_voice_call", "calls",
               "Call a contact and keep the line open for you to talk: then use say / listen / hang_up. "
-              "Returns once answered.", _obj({"contact": S}, ["contact"]))
-        async def start_voice_call(tok, contact: str):
+              "Returns once answered.",
+              _obj({"contact": S,
+                    "language": {"type": "string", "maxLength": 32,
+                                 "description": "language to speak and listen in on this call, e.g. 'tr' ("
+                                                + languages.supported() + "). Default: telerouter's own."}},
+                   ["contact"]))
+        async def start_voice_call(tok, contact: str, language: str = ""):
             await self._quiet_gate("calls")
+            lang = self._language(language)
             c = self._find_contact(tok, contact)
-            s = await self.engine.calls.start_voice_call(c, tok.id, tok.agent_id)
+            s = await self.engine.calls.start_voice_call(c, tok.id, tok.agent_id, lang)
             return {"call_id": s.id, "status": "answered", "to": c.label}
 
         @tool("say", "calls",

@@ -24,7 +24,7 @@ telerouter, through MCP, to call him on WhatsApp, and the call is connected to t
   from the pane's text, not a VNC/video stream. Start sessions there (`claude`, `hermes` or a plain shell)
   and close them.
 - **MCP server**: your agent, or any other MCP client, gets tools to list contacts, call people, leave
-  phone messages, talk on calls and announce things on speakers.
+  phone messages (also to a friend, in their language), talk on calls and announce things on speakers.
 - **Connections**: your PBX extensions, WhatsApp contacts, cameras and **tmux sessions** (your own Claude
   Code sessions on your machines), grouped, with the names *you* use ("referred name": what the agent sees
   and what you say). *"Connect me to the wa_logger tmux"* switches your speaker or phone call to that session
@@ -326,7 +326,10 @@ Tools: `list_contacts`, `list_speakers`, `connect_call`, `phone_message`, `start
 `listen`, `hang_up`, `list_calls`, `announce`, `ask_speaker`, `send_message`, and with the *shared memory* scope the
 note and agent-message tools (see *Shared memory between agents*). Example: *"phone_message(contact='me',
 message='The deploy finished')"* rings your extension and reads it to you; with `wait_for_reply` it returns
-what you answered. Agents telerouter runs (Jarvis) also get `new_session`: *"start a new Claude session
+what you answered. To pass a message on to a friend (e.g. a WhatsApp contact) in their language:
+*"phone_message(contact='Ali', sender='Alex', language='tr', message='Alex oyuna katılmanı bekliyor.')"*: the
+call opens with "... Size Alex adına bir mesaj iletiyorum" and the reply is transcribed as Turkish (en, tr, de, fr,
+es, it, pt, nl, ru, ar). Agents telerouter runs (Jarvis) also get `new_session`: *"start a new Claude session
 called pokerbot in projects/pokerbot"* starts a fresh Claude Code (or Hermes) in a new tmux session on a
 machine and connects you to it. Allow it per machine (*Agents & machines → edit → New sessions*; off by
 default), with the model and permission mode new sessions get.

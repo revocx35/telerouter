@@ -355,3 +355,52 @@ async def test_ringing_bridge_says_why_when_the_contact_does_not_answer(settings
 def uri_user(call) -> str:
     """The number dialled by telerouter (the To header keeps telerouter's own extension)."""
     return re.sub(r"^sips?:", "", call.invite.uri or "").split("@")[0]
+
+
+async def test_phone_message_for_a_friend_speaks_and_listens_in_their_language(settings, tmp_path):
+    """'Call my friend and tell him I'm waiting': the agent passes on the owner's message in Turkish."""
+    from telerouter.voice import languages
+    rig = await Rig().start(settings, tmp_path)
+    try:
+        cfg = rig.store.config
+        friend = Contact(id="ali", kind="pbx", name="Ali", number="2002")
+        cfg.contacts.append(friend)
+        rig.phone("2002")
+        spoken, langs = [], []
+        speech = rig.engine.speech
+        orig_synth, orig_tr = speech.synthesize_all, speech.transcribe
+
+        async def synth(text, voice="", rate=16000):
+            spoken.append((text, voice))
+            return await orig_synth(text, voice, rate)
+
+        async def transcribe(audio, language="", names=None):
+            langs.append(language)
+            return await orig_tr(audio, language, names)
+        speech.synthesize_all, speech.transcribe = synth, transcribe
+
+        async def on_incoming(call):                      # the friend answers and says something after the beep
+            await call.answer()
+            audio = SipAudio(call, on_audio=lambda b: None)
+            audio.start()
+            await asyncio.sleep(1.5)
+            pcm16 = speech_16k()
+            for i in range(0, len(pcm16), 640):
+                if call.state != "active":
+                    return
+                audio.send(pcm16[i:i + 640])
+                await asyncio.sleep(0.02)
+        rig.ua.on_incoming = on_incoming
+
+        intro = languages.intro("tr", "Jarvis", "Salih")
+        res = await asyncio.wait_for(rig.engine.calls.phone_message(
+            friend, "Salih oyuna katılmanı bekliyor.", True, 1, "t1", "a1", intro, "tr"), 30)
+        assert res == {"answered": True, "reply": "what time is it"}
+        assert spoken[0] == ("ok", "tr_TR-dfki-medium")              # voice warmed up before dialling
+        texts = [t for t, _ in spoken[1:]]
+        assert texts[0] == "Merhaba, ben Jarvis. Size Salih adına bir mesaj iletiyorum. Salih oyuna katılmanı bekliyor."
+        assert texts[-1] == "Teşekkürler. Hoşça kalın."
+        assert {v for _, v in spoken} == {"tr_TR-dfki-medium"}     # Turkish voice for the whole call
+        assert langs and set(langs) == {"tr"}                     # the reply is transcribed as Turkish
+    finally:
+        await rig.stop()

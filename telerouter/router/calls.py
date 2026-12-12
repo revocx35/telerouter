@@ -23,6 +23,7 @@ from ..media import pcm as pcmmod
 from ..models import Contact
 from ..sip.message import SipUri
 from ..sip.ua import Account, AccountConfig, Call
+from ..voice import languages
 from ..voice.live import LiveTranscriber
 from ..voice.vad import MAX_CONTINUATIONS, EndpointConfig, Endpointer, continuation, looks_unfinished
 from .sipaudio import SipAudio
@@ -85,6 +86,8 @@ class CallSession:
         self.me_audio: SipAudio | None = None
         self.me_contact: Contact | None = None
         self.transcript: list[dict] = []
+        self.language = ""               # agent-placed call in another language (Whisper code)
+        self.tts_voice = ""              # ... and its Piper voice
 
     def on_far_audio(self, pcm16: bytes) -> None:
         ep = self.endpointer
@@ -160,8 +163,8 @@ class CallManager:
                               end_silence_ms=v.phone_end_silence_ms, max_ms=int(v.max_utterance * 1000),
                               threshold=v.vad_threshold)
 
-    async def _tts(self, text: str) -> bytes:
-        return await self.engine.speech.synthesize_all(text, self.engine.store.config.voice.tts_voice)
+    async def _tts(self, text: str, voice: str = "") -> bytes:
+        return await self.engine.speech.synthesize_all(text, voice or self.engine.store.config.voice.tts_voice)
 
     async def _say(self, s: CallSession, text: str, audio: SipAudio | None = None,
                    call: Call | None = None) -> None:
@@ -170,7 +173,7 @@ class CallManager:
         if not audio or not call or call.state != "active" or not text.strip():
             return
         s.transcript.append({"who": "telerouter", "text": text})
-        audio.play(await self._tts(text))
+        audio.play(await self._tts(text, s.tts_voice))
         await audio.drained()
 
     async def _listen(self, s: CallSession, timeout: float, cue: bool = True) -> str:
@@ -194,7 +197,7 @@ class CallManager:
                 gone.cancel()
             return ep
 
-        lang, names = self.engine.store.config.voice.language, self.engine.contact_names()
+        lang, names = s.language or self.engine.store.config.voice.language, self.engine.contact_names()
         ep = Endpointer(cfg)
         live = LiveTranscriber(self.engine.speech, ep, lang, names)    # starts Whisper at the first pause
         await record(ep)
@@ -596,8 +599,17 @@ class CallManager:
         return False
 
     # -- MCP-led calls --------------------------------------------------------------------------------------------
-    async def start_voice_call(self, contact: Contact, token_id: str, agent_id: str = "") -> CallSession:
+    async def start_voice_call(self, contact: Contact, token_id: str, agent_id: str = "",
+                               language: str = "") -> CallSession:
+        """`language` is a languages.normalize() code: telerouter then speaks and listens in it on this call."""
         s = CallSession(self, "out", contact, contact.label, "mcp")
+        if language:
+            s.language = language
+            s.tts_voice = languages.voice_for(language, self.engine.store.config.voice.tts_voice)
+            try:                    # Piper downloads a voice on first use: do it before they answer, not after
+                await self._tts("ok", s.tts_voice)
+            except Exception as ex:
+                raise CallError(f"no {language} voice ({s.tts_voice}): {ex}") from ex
         s.token_id = token_id
         s.agent_id = agent_id
         self.sessions[s.id] = s
@@ -650,8 +662,8 @@ class CallManager:
             await self._cleanup(s)
 
     async def phone_message(self, contact: Contact, message: str, wait_reply: bool, repeat: int,
-                            token_id: str, agent_id: str, intro: str) -> dict:
-        s = await self.start_voice_call(contact, token_id, agent_id)
+                            token_id: str, agent_id: str, intro: str, language: str = "") -> dict:
+        s = await self.start_voice_call(contact, token_id, agent_id, language)
         reply = ""
         try:
             for i in range(max(1, min(repeat, 3))):
@@ -661,7 +673,7 @@ class CallManager:
                 await asyncio.sleep(0.6)
             if wait_reply and s.call and s.call.state == "active":
                 reply = await self._listen(s, 12.0)          # the start blip is the cue, like in a conversation
-                await self._say(s, "Thank you. Goodbye." if reply else "Goodbye.")
+                await self._say(s, languages.goodbye(language, bool(reply)))
         finally:
             await self.hangup(s, "message delivered")
             if s.task:

@@ -362,6 +362,10 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   results start with "quiet hours" - phone-alert relies on that prefix (exit 2, no baresip fallback). Desk
   presence = any selected HA binary sensor `on` or changed within `desk_hold_minutes` (HA REST `/api/states`,
   using the URL+token of an agent's HA extra MCP server unless `quiet.ha_url/token` are set; cached 20 s).
+- **Calls in other languages (0.34, `voice/languages.py`)**: a call's `CallSession.language`/`tts_voice` override the
+  global voice settings only for that call (`_say`/`_listen` read them). A new language needs a Piper voice name that
+  exists in wyoming-piper's `voices.json` (check: `docker run --rm --entrypoint grep rhasspy/wyoming-piper:2.5.2 -o
+  '"tr_TR[^"]*"' /usr/src/wyoming_piper/voices.json`) and all four phrases; `test_languages.py` checks both.
 - `phone_message` with `wait_for_reply`: message read once (repeat defaults to 1), then only the start blip,
   then listen. Reading it twice before the beep confused the user.
 - A speaker connected to a tmux session stays connected across wake words: "Hey Jarvis" + a short exit phrase
@@ -428,11 +432,18 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.33.2, 2026-12-08)
+## Status (v0.34.0, 2026-12-12)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.34.0 (2026-12-12, owner: "call my friend and tell him I'm waiting for him to join the game, via wa2sip"):
+`phone_message` takes `sender` (the call opens "... with a message from <sender>") and `language` (`voice/languages.py`:
+code or name -> Piper voice + Whisper code + the intro/goodbye phrases; 10 languages); `start_voice_call` takes
+`language` too, `say`/`listen` then use it. The voice is warmed up before dialling (Piper downloads it on first use,
+~3 s). Checked with real wyoming-piper 2.5.2 (tr/de voices downloaded and spoken); 378 tests pass. Not yet
+run on a real WhatsApp call (never test-call real contacts: the owner tries it).
 
 0.33.2 (2026-12-08, owner: "i tried again but didnt work"): the real cause of the lost drafts was the picker redrawing
 itself (above); 0.33.1's explanation ("Browse" must be pressed) was wrong, its one live success was luck. 10/10 held

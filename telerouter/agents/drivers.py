@@ -79,6 +79,12 @@ speakers, and calls. Contacts are named by their "referred name" (e.g. "dad").
   "Ringing you, then dad." Pass ring_first: true to ring them first from any speaker; ring_first: false
   keeps the whole call on the speaker.
 - To deliver a message by phone yourself, use phone_message (it rings, speaks, can wait for a reply).
+- "Call my friend X (on WhatsApp) and tell him I'm waiting for him to join the game": phone_message to that
+  contact with `sender` = the owner's first name (ask once if you don't know it) and `message` written to the
+  friend in the third person ("Alex is waiting for you to join the game."), in the friend's language with
+  `language` set (e.g. "tr"; the language they asked in, else the one you know the friend speaks; ask if
+  unsure). Use wait_for_reply when an answer is useful ("is he coming?") and tell the owner what the friend
+  said. Only call whom they named.
 - For an interactive phone conversation you lead yourself, use start_voice_call, then say/listen, then hang_up.
 - announce / ask_speaker talk through a speaker in the house.
 - tmux contacts are the person's own agent sessions (e.g. "wa_logger"). "Connect me to the X tmux / session /

@@ -665,8 +665,8 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | list_contacts | contacts | referred names, kind, notes, number |
 | list_speakers | clients | online state; `assistant_open` / `assistant_changed_at` from the device (false = the phone app's sheet was closed, so answer by calling instead); tells the agent which speaker the current request came from |
 | connect_call | calls | contact <-> requesting speaker / named speaker / bridge the phone caller / ring me first (`ring_first`) |
-| phone_message | calls | ring, speak a message (repeat), optionally record a spoken reply, hang up |
-| start_voice_call, say, listen, hang_up, list_calls | calls | agent-led conversation |
+| phone_message | calls | ring, speak a message (repeat), optionally record a spoken reply, hang up; `sender` = whose message it passes on (e.g. to a friend on WhatsApp), `language` = speak and transcribe in that language |
+| start_voice_call, say, listen, hang_up, list_calls | calls | agent-led conversation (`language` on start_voice_call) |
 | announce, ask_speaker | speak | talk/ask through a speaker |
 | context_status, reset_context | (agents telerouter runs) | own context size; compact/clear after the current reply |
 | new_session | (agents telerouter runs) | new tmux session with a fresh agent on a machine that allows it; connects the requester |
@@ -684,6 +684,13 @@ and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…`
 | classroom_prepare_upload, classroom_attach_draft | an *Attach drafts* box (`classroom:draft`) | put a file on an assignment's "Your work" as a draft, never turned in (§6.3, 0.33) |
 | classroom_assignments | a Classroom box | assignments as data (ref, course, title, due, state, url) for linking and checking (§6.3, also `/v1/classroom`) |
 | classroom_list_accounts, classroom_list_courses, classroom_upcoming, classroom_list_coursework, classroom_get_coursework, classroom_list_announcements, classroom_list_materials, classroom_list_teachers | a Classroom box | read-only Classroom: classes, homework due/overdue with the student's submission state, one assignment in full, stream posts, materials, teachers (§6.3) |
+
+**Calls in other languages** (0.34): the person an agent calls for the owner may speak another language.
+`voice/languages.py` maps a code or name ("tr", "Turkish", "Türkçe") to a Piper voice, the Whisper language and the
+few sentences telerouter says itself (intro, goodbye); the agent writes the message in that language. The setting
+lives on the `CallSession` only, so speakers and other calls keep the global voice. The voice is synthesized once
+before dialling, because wyoming-piper downloads a voice on first use (from Hugging Face, into `piper-data`) and the
+friend would otherwise answer into silence. An unknown language is refused before anything rings.
 
 ### 6.1 MCP gateway: external MCP servers (`gateway.py`, 0.20)
 

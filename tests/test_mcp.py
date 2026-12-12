@@ -49,6 +49,10 @@ class FakeCalls:
         self.bridged.append(contact.id)
         return SimpleNamespace(id="br")
 
+    async def phone_message(self, contact, message, wait_reply, repeat, token_id, agent_id, intro, language=""):
+        self.messages = getattr(self, "messages", []) + [(contact.id, intro, message, language)]
+        return {"answered": True, "reply": ""}
+
 
 class FakeMic:                                  # a device (ClientConn) as far as platform goes
     def __init__(self, platform):
@@ -366,3 +370,22 @@ async def test_an_offline_speaker_says_when_the_assistant_was_closed(mcp):
                             "params": {"name": "connect_call",
                                        "arguments": {"contact": "mom", "speaker": "Kitchen"}}})
     assert r["result"]["content"][0]["text"].endswith("is offline")
+
+
+async def test_phone_message_passes_on_a_message_to_a_whatsapp_friend_in_their_language(mcp):
+    _, r = await call(mcp, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": "phone_message",
+                                       "arguments": {"contact": "Ayşe", "sender": "Salih", "language": "Turkish",
+                                                     "message": "Salih oyuna katılmanı bekliyor."}}})
+    assert not r["result"].get("isError"), r
+    assert r["result"]["structuredContent"]["language"] == "tr"
+    cid, intro, msg, lang = mcp.engine.calls.messages[-1]
+    assert (cid, lang) == ("c2", "tr") and "Salih adına" in intro and msg.startswith("Salih oyuna")
+
+
+async def test_phone_message_refuses_an_unknown_language_before_dialling(mcp):
+    _, r = await call(mcp, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": "phone_message",
+                                       "arguments": {"contact": "Ayşe", "message": "hi", "language": "klingon"}}})
+    assert r["result"]["isError"] and "unsupported language" in r["result"]["content"][0]["text"]
+    assert not getattr(mcp.engine.calls, "messages", [])
