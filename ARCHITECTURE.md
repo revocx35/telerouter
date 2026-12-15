@@ -373,7 +373,10 @@ tokens"; Hermes: the status bar after each `on_session_end`). The agent-only MCP
 `reset_context(mode, keep)` let the agent decide to compact (keeping what it names) or clear; telerouter types
 `/compact <keep>` / `/clear` (Hermes: `/compress <keep>` / `/new telerouter-<id> #<time>`, a titled new
 session that `hermes chat -c telerouter-<id>` resumes after restarts) into the pane right after the current
-turn's Stop hook, never during a voice request.
+turn's Stop hook, never during a voice request. Each agent has a context limit (`Agent.context_limit_k`, default 200k,
+0 = off): above it the header reads "context 392k tokens, over your 200k limit: compact after this reply", and the
+voice instructions tell the agent to answer, then call `reset_context` itself. It stays the agent's own action so it
+can name what to keep and never loses work in the middle of a task; telerouter does not force it.
 
 **Extra MCP servers** (`Agent.mcp_servers`, e.g. Home Assistant's `/api/mcp`): added to Claude's
 `mcp.json` (with `permissions.allow: mcp__<name>` when auto-approve is on) or to Hermes' `mcp_servers`

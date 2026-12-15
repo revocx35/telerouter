@@ -524,3 +524,21 @@ async def test_new_conversation_on_hermes_types_a_titled_new_instead_of_restarti
     c = AgentRuntime(_Engine2(), agent())
     c.new_conversation()
     assert c._restart.is_set()                                   # Claude Code: restart on the new session id
+
+
+def test_header_asks_to_compact_only_over_the_limit():
+    from telerouter.agents.runtime import request_header
+    assert request_header("ab12", "iMac speaker", 0, 200) == "telerouter #ab12 · iMac speaker"
+    assert request_header("ab12", "x", 150_000, 200).endswith("context 150k tokens")
+    over = request_header("ab12", "x", 392_000, 200)
+    assert over.endswith("context 392k tokens, over your 200k limit: compact after this reply")
+    assert "limit" not in request_header("ab12", "x", 392_000, 0)                # 0 = off
+
+
+def test_instructions_explain_the_limit_and_live_device_state():
+    from telerouter.agents.drivers import voice_instructions
+    a = agent()
+    assert a.context_limit_k == 200
+    text = voice_instructions(a)
+    assert "over your <N>k limit: compact after this reply" in text
+    assert "never trust a device state from earlier" in text

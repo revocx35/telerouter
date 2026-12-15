@@ -60,6 +60,17 @@ class Pending:
     started: float = field(default_factory=time.time)
 
 
+
+def request_header(nonce: str, label: str, tokens: int, limit_k: int) -> str:
+    """The prefix of every request. Above the agent's context limit it says so: the voice instructions tell
+    the agent to compact itself (reset_context) after that reply."""
+    header = f"telerouter #{nonce} · {label}"
+    if tokens:
+        header += f" · context {round(tokens / 1000)}k tokens"
+        if limit_k and tokens >= limit_k * 1000:
+            header += f", over your {limit_k}k limit: compact after this reply"
+    return header
+
 class AgentRuntime:
     def __init__(self, engine: "Engine", agent: Agent):
         self.engine = engine
@@ -394,9 +405,7 @@ class AgentRuntime:
                 raise AgentError(f"{a.name} did not start") from e
             assert self.driver
             nonce = secrets.token_hex(3)
-            header = f"telerouter #{nonce} · {source.label}"
-            if self.context_tokens:
-                header += f" · context {round(self.context_tokens / 1000)}k tokens"
+            header = request_header(nonce, source.label, self.context_tokens, a.context_limit_k)
             prompt = self.driver.prompt_text(" ".join(text.split()), header)
             fut = asyncio.get_running_loop().create_future()
             self.pending = Pending(nonce, text, source, fut)

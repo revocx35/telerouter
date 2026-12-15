@@ -385,6 +385,7 @@ class Agent(BaseModel):
     session_uuid: str = ""            # Claude Code --session-id (kept across restarts with --resume)
     mcp_token_id: str = ""
     reply_timeout: int = Field(default=300, ge=10, le=3600)
+    context_limit_k: int = Field(default=200, ge=0, le=2000)  # above this the header asks it to compact itself; 0 = off
     mcp_servers: list[ExtraMcpServer] = Field(default_factory=list, max_length=10)
 
     @field_validator("mcp_servers")

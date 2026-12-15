@@ -864,7 +864,7 @@ function agentForm(a, data) {
   const isNew = !a;
   a = a || { name: "Jarvis", kind: (data.machines[0] || {}).agent_kind || "claude", machine_id: (data.machines[0] || {}).id || "", workdir: "~",
     tmux_session: "", model: "claude-sonnet-5-5", effort: "medium", permission_mode: "auto", hermes_provider: "", extra_instructions: "",
-    mcp_remote_port: 47801, reply_timeout: 300, enabled: true, autostart: true };
+    mcp_remote_port: 47801, reply_timeout: 300, context_limit_k: 200, enabled: true, autostart: true };
   const servers = el("div", {}, (a.mcp_servers || []).map(serverRow));
   const f = el("div", {},
     el("div", { class: "form2" },
@@ -878,7 +878,8 @@ function agentForm(a, data) {
       field("Hermes provider (optional)", inp("hermes_provider", a.hermes_provider)),
       field("tmux session name", inp("tmux_session", a.tmux_session, { placeholder: "telerouter-<id>" })),
       field("MCP tunnel port on the agent host", num("mcp_remote_port", a.mcp_remote_port)),
-      field("Answer timeout (s)", num("reply_timeout", a.reply_timeout))),
+      field("Answer timeout (s)", num("reply_timeout", a.reply_timeout)),
+      field("Context limit (k tokens)", num("context_limit_k", a.context_limit_k ?? 200, { min: 0, max: 2000 }), "Above it the agent compacts its own conversation after its reply. 200 = 200k tokens; 0 = off.")),
     field("Extra instructions for voice requests", el("textarea", { name: "extra_instructions" }, a.extra_instructions)),
     el("h3", {}, "Extra MCP servers"),
     el("p", { class: "hint" }, "Other tools the agent gets, e.g. Home Assistant (Settings → Devices & services → add \"Model Context Protocol Server\", then a long-lived access token from your HA profile). HTTPS only; the token is sent as a Bearer header and is never shown again."),

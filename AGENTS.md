@@ -181,6 +181,8 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   then Enter works in Claude Code 2.1.302. `/compact` keeps the session id (SessionStart source "compact");
   `/clear` starts a new session id (SessionStart source "clear"), which `AgentRuntime._track` stores as
   `session_uuid` so restarts `--resume` the cleared conversation. The reset waits for the turn's Stop hook.
+  Agents compact themselves only when the header says they are over `Agent.context_limit_k` (or the user asks):
+  it is an instruction, not enforced; an agent that ignores it keeps growing.
 - **Scheduled runs failed with a bare "TimeoutError" (0.13.5)**: two causes on 2026-10-31. (1) Every 2 s poll of a
   wait loop is an SSH command with a 30 s limit; one poll that hung on a busy host (CT 123, load 9 on 4 cores)
   raised `asyncio.TimeoutError`, which ended the run, and after a successful run it came from the context
@@ -442,11 +444,19 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.35.0, 2026-12-12)
+## Status (v0.36.0, 2026-12-15)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.36.0 (2026-12-15, owner: Hermes said the lights "were already on" while they were off, from a 392k-token
+conversation; "the agent instructions should make the agent clear itself when it grows too much"): `Agent.context_limit_k`
+(default 200, 0 = off; UI "Context limit"). Above it `runtime.request_header` adds ", over your <N>k limit: compact after
+this reply" and the voice instructions tell the agent to answer first and then call `reset_context` itself (compact with
+`keep`, or clear when nothing is ongoing). The instructions also say never to trust a smart-home state from earlier in
+the conversation (check live state first; "on for a minute" = on, verify, wait, off). Changing the limit applies on the
+next request (not in `_launch_sig`, no restart). 399 tests pass.
 
 0.35.0 (2026-12-12, owner: "before calling it asks 'calling (name and number), do you approve' and only calls when
 I say yes" + "the smart screens should also display yes no"): `approval.py` + `McpServer._approval_gate` on
