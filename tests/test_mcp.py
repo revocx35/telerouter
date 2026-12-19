@@ -147,6 +147,19 @@ async def test_initialize_negotiates_the_protocol(mcp):
     assert st == 202 and r is None
 
 
+async def test_large_bodies_pass_up_to_the_limit(mcp, monkeypatch):
+    import telerouter.mcp as m
+    big = {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"pad": "A" * (1024 * 1024)}}
+    st, r = await call(mcp, big)                       # a 1 MB file argument is fine
+    assert st == 200 and r["result"] == {}
+    assert m.MAX_BODY >= 28 * 1024 * 1024              # a 20 MB PDF as base64 fits
+    monkeypatch.setattr(m, "MAX_BODY", 1000)
+    st, r = await call(mcp, big)
+    assert st == 413
+    st, _ = await call(mcp, big, token="")             # auth is checked before the body is read
+    assert st == 401
+
+
 async def test_auth_and_origin(mcp):
     st, _ = await call(mcp, {"jsonrpc": "2.0", "id": 1, "method": "ping"}, token="")
     assert st == 401

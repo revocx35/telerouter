@@ -451,11 +451,15 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.38.0, 2026-12-19)
+## Status (v0.38.1, 2026-12-20)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.38.1 (2026-12-20, owner: "raise the telerouter MCP limit"): `mcp.MAX_BODY` 256 KiB -> 32 MiB so an agent can pass a
+whole homework PDF (Rubikon `submit_homework`/`revise_homework` `pdf_base64`, up to 20 MB) through the gateway; a
+10-page textbook PDF was refused with 413. Auth still runs before the body is read. Test: `test_large_bodies_pass_up_to_the_limit`.
 
 0.38.0 (2026-12-19, owner: "show the matching models while I type, and all models, I don't remember the names"):
 the task form's Model box is a searchable list (`modelPicker`, not `<datalist>`) fed by `GET /api/machines/{id}/models`

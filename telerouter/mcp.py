@@ -38,7 +38,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("telerouter.mcp")
 
 PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-MAX_BODY = 256 * 1024
+# One request. Tool arguments can carry a whole file as base64 (e.g. a homework PDF of up to 20 MB for an external
+# MCP server), so allow ~27 MB of base64 plus JSON. Checked after authentication, before parsing.
+MAX_BODY = 32 * 1024 * 1024
 
 
 def _utc(ts: float) -> str | None:

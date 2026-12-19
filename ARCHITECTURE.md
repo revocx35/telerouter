@@ -681,6 +681,8 @@ calls on its own).
 Streamable HTTP, JSON responses, stateless, tools only (`mcp.py`). Endpoints: `POST https://…:8443/mcp`
 and the loopback listener used by agent tunnels. `Authorization: Bearer trm_…` (SHA-256 stored). Scopes:
 `contacts`, `calls`, `speak`, `clients`, `messaging`, `memory`; plus allow-lists of contacts and speakers.
+Request bodies are capped at 32 MiB (`MAX_BODY`), checked after the token and before JSON parsing: tool
+arguments may carry a whole file as base64 for an external MCP server (Rubikon's homework PDFs, up to 20 MB).
 
 | tool | scope | |
 |---|---|---|
