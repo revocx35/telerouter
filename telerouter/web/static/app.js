@@ -1205,6 +1205,58 @@ async function memoryNotes(box, path) {
 
 // ---------------------------------------------------------------------------------------------- scheduled tasks
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MODEL_SHOWN = 200;
+
+// "opus 5.5" finds claude-opus-5-5 and explabs:claude-opus-5.5: every typed word must appear, ignoring - . _ : / and case
+const squash = x => x.toLowerCase().replace(/[-._:/\s]+/g, "");
+function modelMatches(models, query) {
+  const words = query.trim().split(/\s+/).map(squash).filter(Boolean);
+  if (!words.length) return models;
+  const whole = words.join("");
+  const found = models.filter(m => { const s = squash(m); return words.every(w => s.includes(w)); });
+  // the words together ("opus5" in claude-opus-5-5) before scattered ones (claude-opus-4-5)
+  return [...found.filter(m => squash(m).includes(whole)), ...found.filter(m => !squash(m).includes(whole))];
+}
+
+// A text box with a list of models under it: shows them all on focus, narrows them while typing; any name can be typed.
+function modelPicker(name, value) {
+  const input = inp(name, value, { autocomplete: "off", spellcheck: "false", maxlength: 80, role: "combobox", "aria-autocomplete": "list" });
+  const list = el("div", { class: "combo-list hidden", role: "listbox" });
+  let models = [], note = "", items = [], active = -1;
+  function pick(v) { input.value = v; close(); input.dispatchEvent(new Event("change")); }
+  function close() { list.classList.add("hidden"); active = -1; }
+  function mark(i) {
+    items.forEach((x, j) => x.classList.toggle("active", j === i)); active = i;
+    if (items[i]) items[i].scrollIntoView({ block: "nearest" });
+  }
+  function render() {
+    const found = modelMatches(models, input.value);
+    const row = m => { const [p, n] = m.includes(":") ? [m.slice(0, m.indexOf(":")), m.slice(m.indexOf(":") + 1)] : ["", m];
+      return el("div", { class: "combo-item", role: "option", onmousedown: e => { e.preventDefault(); pick(m); } }, p ? el("span", { class: "muted" }, p + " · ") : "", n); };
+    items = [];
+    const kids = [];
+    if (!input.value.trim()) { const d = el("div", { class: "combo-item", role: "option", onmousedown: e => { e.preventDefault(); pick(""); } }, el("span", { class: "muted" }, "default (leave empty)")); kids.push(d); items.push(d); }
+    const shown = found.slice(0, MODEL_SHOWN).map(row);
+    items.push(...shown); kids.push(...shown);
+    const head = note || (input.value.trim() ? `${found.length} of ${models.length} models match` : `${models.length} models · type to narrow`);
+    if (found.length > MODEL_SHOWN) kids.push(el("div", { class: "combo-note" }, `${found.length - MODEL_SHOWN} more: keep typing`));
+    if (!found.length && models.length) kids.push(el("div", { class: "combo-note" }, "No match: the name is used as typed."));
+    list.replaceChildren(el("div", { class: "combo-note" }, head), ...kids);
+    list.classList.remove("hidden"); active = -1;
+  }
+  input.addEventListener("focus", render);
+  input.addEventListener("input", render);
+  input.addEventListener("blur", () => setTimeout(close, 150));
+  input.addEventListener("keydown", e => {
+    if (list.classList.contains("hidden")) { if (e.key === "ArrowDown") { render(); e.preventDefault(); } return; }
+    if (e.key === "ArrowDown") { mark(Math.min(active + 1, items.length - 1)); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { mark(Math.max(active - 1, 0)); e.preventDefault(); }
+    else if (e.key === "Enter" && active >= 0) { items[active].dispatchEvent(new MouseEvent("mousedown")); e.preventDefault(); }
+    else if (e.key === "Escape") { close(); e.stopPropagation(); }
+  });
+  return { el: el("div", { class: "combo" }, input, list), input,
+    set(list_, note_) { models = list_; note = note_ || ""; if (document.activeElement === input) render(); } };
+}
 
 async function tasksPage(main) {
   const list = el("div");
@@ -1253,12 +1305,13 @@ async function tasksPage(main) {
     const agentBox = box(data.agents.length > 1 ? field("Agent", sel("agent_id", t.agent_id || data.default_agent_id, data.agents.map(a => [a.id, a.name]))) : "",
       el("p", { class: "hint" }, "Typed into the agent's ongoing conversation: it remembers earlier runs and everything else you talked about. While a run is going on, voice requests to it get \"busy with the scheduled task\". It runs on the agent's own model (Agents & machines); to pick a model for a task, run it in a session."));
     const machineHint = el("p", { class: "hint" });
-    const modelList = el("datalist", { id: "task-models" });
+    const picker = modelPicker("model", t.model || "");
+    const modelCache = {};
     const modelHint = el("span");
     const sessBox = box(el("div", { class: "form2" },
       field("Machine", sel("machine_id", t.machine_id, data.machines.map(m => [m.id, m.name]))),
       field("Folder", inp("folder", t.folder), "Created if missing."),
-      field("Model", inp("model", t.model || "", { list: "task-models", autocomplete: "off", maxlength: 80 }), modelHint)), modelList, machineHint);
+      field("Model", picker.el, modelHint)), machineHint);
     const newBox = box(field("Keep the sessions of the last … runs", num("keep_sessions", t.keep_sessions, { min: 1, max: 20 }), "Each run starts a fresh session (<name>-MMDD-HHMM); older ones are closed."));
     const ownBox = box(el("div", { class: "form2" },
       field("Session name", inp("session_name", t.session_name, { placeholder: t.tmux_name || "task-<name>" }), "Started on the first run, then reused."),
@@ -1272,6 +1325,15 @@ async function tasksPage(main) {
     const onceBox = box(field("Date and time", el("input", { type: "datetime-local", name: "at", value: t.at })));
     const cronBox = box(field("Cron expression", inp("cron", t.cron, { placeholder: "0 8 * * 1-5" }), "minute hour day month weekday, e.g. 0 8 * * 1-5 = weekdays at 08:00, */30 * * * * = every 30 minutes."));
     const kind = sel("schedule", t.schedule, [["daily", "At times of day"], ["interval", "Every few minutes or hours"], ["once", "Once"], ["cron", "Cron expression"]]);
+    async function loadModels(m) {
+      if (modelCache[m.id]) return picker.set(modelCache[m.id].models, modelCache[m.id].note);
+      picker.set([], "loading the models…");
+      try {
+        const r = await api("GET", `/api/machines/${m.id}/models`);
+        modelCache[m.id] = { models: r.models, note: r.complete ? "" : "Hermes' model list could not be read (machine offline?): type a name" };
+      } catch (e) { modelCache[m.id] = { models: [], note: "could not load the models: type a name" }; }
+      if ($("[name=machine_id]", sessBox).value === m.id) picker.set(modelCache[m.id].models, modelCache[m.id].note);
+    }
     function sync() {
       agentBox.classList.toggle("hidden", target.value !== "agent");
       sessBox.classList.toggle("hidden", target.value === "agent");
@@ -1279,10 +1341,10 @@ async function tasksPage(main) {
       ownBox.classList.toggle("hidden", target.value !== "task_session");
       const m = data.machines.find(x => x.id === $("[name=machine_id]", sessBox).value);
       const hermes = m && m.agent_kind === "hermes";
-      modelList.replaceChildren(...((data.models || {})[hermes ? "hermes" : "claude"] || []).map(x => el("option", { value: x })));
-      $("[name=model]", sessBox).placeholder = hermes ? "Hermes' default" : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
-      modelHint.textContent = hermes ? "Any name Hermes' --model takes. Empty = Hermes' default. A kept session switches with /model … --session."
-        : "Pick one or type any Claude model id. Empty = the machine's model for new sessions. A kept session restarts on the new model and resumes its conversation.";
+      picker.input.placeholder = hermes ? "Hermes' default" : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
+      modelHint.textContent = hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
+        : "Click to see all models, or type part of a name (e.g. \"opus 5\"). Empty = the machine's model for new sessions. A kept session restarts on the new model and resumes its conversation.";
+      if (m) loadModels(m);
       machineHint.textContent = m ? `Sessions run ${hermes ? "Hermes" : "Claude Code"} as the machine's SSH user, with its settings for new sessions (model ${m.new_session_model || "default"} unless the task picks one, permission mode ${m.new_session_permission_mode}; edit them under Agents & machines). Nobody can answer a permission prompt during a run, so use a mode that doesn't ask.${m.agent_kind === "hermes" ? " Hermes shows its context size only in panes at least 76 columns wide." : ""}` : "Add a machine under Agents & machines first.";
       for (const [v, b] of [["daily", dailyBox], ["interval", intervalBox], ["once", onceBox], ["cron", cronBox]]) b.classList.toggle("hidden", kind.value !== v);
     }

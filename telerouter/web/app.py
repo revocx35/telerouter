@@ -34,6 +34,7 @@ from .. import security
 from .. import sso as ssomod
 from .. import tmux as tmuxmod
 from ..agents import ssh as sshmod
+from ..agents.machine import CLAUDE_MODELS
 from ..agents.runtime import AgentError
 from ..engine import Engine
 from ..logbuffer import LogBuffer
@@ -55,8 +56,6 @@ log = logging.getLogger("telerouter.web")
 STATIC = Path(__file__).parent / "static"
 CLIENT_SRC = Path(__file__).resolve().parents[2] / "client"
 MAX_WS_BINARY = 64 * 1024
-# offered in the scheduled-task form for Claude Code machines (aliases follow the newest models)
-CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "opus", "sonnet", "haiku")
 MAX_WS_TEXT = 4096
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -939,6 +938,20 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                              for m in cfg.machines],
                 "ssh_public_key": engine.ssh_keys.public}
 
+    @app.get("/api/machines/{mid}/models")
+    async def machine_models(mid: str):
+        """Models to offer for the machine's sessions (the task form's model picker): the agent's own list
+        (Claude Code: the known models; Hermes: its cached provider lists, "provider:model") plus the names
+        already used there. Typing any other name works too."""
+        m = find(cfg.machines, mid)
+        rt = engine.machine_rts.get(mid)
+        found = await rt.list_models() if rt else (list(CLAUDE_MODELS) if m.agent_kind == "claude" else [])
+        used = [x.model for x in cfg.tasks if x.machine_id == mid and x.target != "agent" and x.model]
+        if m.new_session_model and m.agent_kind == "claude":
+            used.append(m.new_session_model)
+        return {"agent_kind": m.agent_kind, "models": list(dict.fromkeys(used + found)),
+                "complete": bool(found) or m.agent_kind == "claude"}
+
     @app.post("/api/machines")
     async def create_machine(payload: dict):
         m = merge(Machine, None, payload, protected={"id"})
@@ -1077,21 +1090,6 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     def task_out(t: ScheduledTask) -> dict:
         return {**t.model_dump(), "tmux_name": t.tmux_name, **engine.scheduler.info(t)}
 
-    def task_models() -> dict[str, list[str]]:
-        """Model names to offer in the task form, per agent kind (typing any other name works too)."""
-        kind = {m.id: m.agent_kind for m in cfg.machines}
-        out = {"claude": list(CLAUDE_MODELS), "hermes": []}
-        for m in cfg.machines:
-            if m.new_session_model:
-                out[m.agent_kind].append(m.new_session_model)
-        for a in cfg.agents:
-            if a.model and a.kind in out:
-                out[a.kind].append(a.model)
-        for x in cfg.tasks:
-            if x.model and x.target != "agent" and kind.get(x.machine_id) in out:
-                out[kind[x.machine_id]].append(x.model)
-        return {k: list(dict.fromkeys(v)) for k, v in out.items()}
-
     @app.get("/api/tasks")
     async def list_tasks():
         return {"tasks": [task_out(t) for t in cfg.tasks],
@@ -1100,7 +1098,6 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                 "machines": [{"id": m.id, "name": m.name, "agent_kind": m.agent_kind,
                               "new_session_model": m.new_session_model,
                               "new_session_permission_mode": m.new_session_permission_mode} for m in cfg.machines],
-                "models": task_models(),
                 "timezone": cfg.quiet.timezone}
 
     @app.post("/api/tasks")

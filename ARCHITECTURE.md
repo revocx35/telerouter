@@ -470,6 +470,17 @@ Hermes gets `/model <m> --session` typed (back to the default: `model.default`/`
 The `agent` target ignores it: the agent's conversation is shared with voice requests, so it keeps the agent's model.
 The run records `model` and, after a switch, `model_note`.
 
+**Model picker** (0.38): `GET /api/machines/{id}/models` -> `MachineRuntime.list_models()` plus the names tasks already use
+there. Claude Code: the fixed `machine.CLAUDE_MODELS`. Hermes: the `HERMES_MODELS` script (python3 on the machine) reads
+`~/.hermes/provider_models_cache.json` (Hermes' cached live `/models` answers per provider it has used; a custom
+provider's key is its URL, named after the `providers:` entry with that `base_url`; unnamed ones are skipped) and puts
+`model.provider:model.default` first; cached 10 min, names checked against `MODEL_RE`. Hermes models are
+`provider:model` (Hermes' own `/model` syntax): `split_provider` turns them into `--provider P --model M` at launch and
+`/model M --provider P --session` in a kept session, which then waits (up to 45 s, `SWITCH_WAIT_S`) for one more
+"Model switched" on screen before the run's prompt is typed (a custom provider's catalog fetch takes ~20 s). The form's
+picker (`modelPicker` in app.js) is a text box + its own list (not `<datalist>`, which Android WebViews barely support):
+all models on focus, filtered by every typed word ignoring `- . _ : /` and case, words-together matches first, 200 shown.
+
 Prompts are headed `[telerouter #nonce · scheduled task "X" (date time): an automatic run nobody is
 watching. Do the task, then end with a short summary of the result (telerouter keeps it)]`, not as spoken
 requests. With `calls: "task"` the header (or, for an agent, a line after the prompt) adds "Don't phone or

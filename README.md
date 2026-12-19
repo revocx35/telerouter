@@ -216,8 +216,10 @@ cron expression, in a time zone. Each task runs in one of three places:
   reminded again only after its context has grown another 10%. Works with Claude Code and Hermes.
 
 The page keeps each run's answer, how long it took and the session it ran in, with *Run now* and *Stop run*.
-Sessions use the machine's new-session permission mode and the task's **Model** (pick one from the list or
-type any name the agent takes; empty = the machine's new-session model for Claude Code, Hermes' own default).
+Sessions use the machine's new-session permission mode and the task's **Model**: click the box to see every model
+the machine's agent offers (Claude Code's models; for Hermes, the models of each provider it has used, as
+`provider:model`) and type part of a name to narrow the list ("opus 5", "sonnet"); any other name can be typed too.
+Empty = the machine's new-session model for Claude Code, Hermes' own default.
 Changing the model of a task with its own session switches that session without losing its conversation (Hermes:
 `/model … --session`; Claude Code is restarted with `--resume`). Tasks in Jarvis's conversation use the agent's model. Nobody can answer a permission prompt
 during a run, so use `auto` or another mode that doesn't ask. *Calls about a run* sets who decides whether

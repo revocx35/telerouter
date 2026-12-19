@@ -576,3 +576,19 @@ def test_task_model_names_are_checked():
     for bad in ("x; rm -rf /", "--dangerously-skip-permissions", "a b", "$(id)"):
         with pytest.raises(ValidationError):
             task(model=bad)
+
+
+def test_machine_models_api(c):
+    h = {"X-CSRF-Token": setup_admin(c)}
+    m = c.post("/api/machines", json={"name": "lxc", "host": "10.0.0.5", "username": "root"}, headers=h).json()
+    hm = c.post("/api/machines", json={"name": "herm", "host": "10.0.0.6", "username": "root", "agent_kind": "hermes"},
+                headers=h).json()
+    c.post("/api/tasks", json={"name": "R", "prompt": "p", "target": "new_session", "machine_id": hm["id"],
+                               "model": "explabs:glm-5"}, headers=h)
+    r = c.get(f"/api/machines/{m['id']}/models").json()
+    assert r["agent_kind"] == "claude" and r["complete"] and "claude-opus-5-5" in r["models"] and "haiku" in r["models"]
+    r = c.get(f"/api/machines/{hm['id']}/models").json()                   # offline: only the names already used
+    assert r == {"agent_kind": "hermes", "models": ["explabs:glm-5"], "complete": False}
+    assert c.get("/api/machines/nope/models").status_code == 404
+    c.post("/api/logout", headers=h)
+    assert c.get(f"/api/machines/{m['id']}/models").status_code == 401

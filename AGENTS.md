@@ -214,6 +214,9 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   writes `"model"` into the owner's `~/.claude/settings.json`, changing every later session on that machine. Switch a
   session's model by restarting it with `--resume <id> --model <m>` (`switch_model`). Hermes' `/model` (0.22.4) is
   session-scoped unless `--global` is given; telerouter still passes `--session` explicitly.
+- **Hermes has no non-interactive "list models" command** (0.22.4: `hermes model` is an interactive picker). Its
+  picker caches each provider's live list in `~/.hermes/provider_models_cache.json`, which `HERMES_MODELS` reads; a
+  provider only appears there after Hermes has listed it once (open `/model` in Hermes, or `hermes model --refresh`).
 - **Claude Code ends some turns without the Stop hook**: on a subscription usage limit it prints "You've hit
   your session limit · resets …" and ends the turn (transcript: assistant text + `system`/`turn_duration`).
   `AgentRuntime._watch_turn_end` tails the transcript during a voice request and answers with that text,
@@ -448,11 +451,17 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.37.0, 2026-12-19)
+## Status (v0.38.0, 2026-12-19)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.38.0 (2026-12-19, owner: "show the matching models while I type, and all models, I don't remember the names"):
+the task form's Model box is a searchable list (`modelPicker`, not `<datalist>`) fed by `GET /api/machines/{id}/models`
+(Claude Code: `CLAUDE_MODELS`; Hermes: its provider model cache, as `provider:model`, ~330 on prod). Hermes
+`provider:model` launches with `--provider/--model` and switches with `/model M --provider P --session`, waiting for
+"Model switched". Tests in test_apisessions.py (`_Sh` fake shell) and test_tasks.py.
 
 0.37.0 (2026-12-19, owner: "a model selector for scheduled tasks, for both Hermes and Claude Code"): `ScheduledTask.model`
 (sessions only; the form offers a datalist from `/api/tasks` `models`, free text allowed). New sessions start with

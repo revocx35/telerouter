@@ -47,6 +47,68 @@ WORKDIR_RE = tmuxmod.WORKDIR_RE
 
 # Runs on the machine with Hermes' hook events on stdin: prints the answer of the turn that carried our nonce.
 # Kept on the machine so a turn's event (its conversation_history makes it ~1 MB) is filtered there.
+# offered in the model picker of Claude Code machines (Mythos is for verified organizations only: left out)
+CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-fable-5-1",
+                 "claude-fable-5", "claude-opus-5", "claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7",
+                 "claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5", "opus", "sonnet", "haiku", "fable")
+MODELS_TTL = 600
+MODELS_MAX = 3000
+_PROVIDER_RE = re.compile(r"^([A-Za-z0-9_-]{1,40}):(.+)$")
+
+# Hermes' own model lists: the live /models answers it caches per provider (provider_models_cache.json); a
+# custom provider's cache key is its URL, named after the config.yaml `providers:` entry with that base_url.
+# The configured default comes first. Prints a JSON list of "provider:model".
+HERMES_MODELS = r'''import json, os, re
+h = os.path.expanduser("~/.hermes")
+try:
+    cfg = open(h + "/config.yaml").read()
+except OSError:
+    cfg = ""
+names, cur, out = {}, None, []
+m = re.search(r"^providers:[ \t]*\n((?:[ \t]+.*\n?|[ \t]*\n)*)", cfg, re.M)
+for line in (m.group(1).splitlines() if m else []):
+    k = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
+    if k:
+        cur = k.group(1)
+        continue
+    u = re.match(r"^    base_url:\s*[\x22\x27]?([^\x22\x27\s]+)", line)
+    if u and cur:
+        names[u.group(1).rstrip("/")] = cur
+d = re.search(r"^model:[ \t]*\n((?:[ \t]+.*\n?)*)", cfg, re.M)
+if d:
+    dm = re.search(r"^\s+default:\s*[\x22\x27]?([^\x22\x27\s]+)", d.group(1), re.M)
+    dp = re.search(r"^\s+provider:\s*[\x22\x27]?([^\x22\x27\s]+)", d.group(1), re.M)
+    if dm:
+        out.append((dp.group(1) + ":" if dp else "") + dm.group(1))
+try:
+    cache = json.load(open(h + "/provider_models_cache.json"))
+except Exception:
+    cache = {}
+for key, v in (cache.items() if isinstance(cache, dict) else []):
+    p = key
+    if key.startswith("custom:"):
+        p = names.get(key[7:].split("#")[0].rstrip("/"))
+        if not p:
+            continue
+    for x in (v.get("models") or []) if isinstance(v, dict) else []:
+        x = x.get("id", "") if isinstance(x, dict) else str(x)
+        if x:
+            out.append(p + ":" + x)
+print(json.dumps(out))
+'''
+
+
+def split_provider(model: str) -> tuple[str, str]:
+    """Hermes models are offered as "provider:model" (Hermes' own /model syntax): ("provider", "model"), or
+    ("", model) for a bare name."""
+    m = _PROVIDER_RE.match(model or "")
+    return (m.group(1), m.group(2)) if m else ("", model or "")
+
+
+def model_ok(v: str) -> bool:
+    return bool(v) and bool(MODEL_RE.match(v)) and not v.startswith("-")
+
+
 HERMES_EVENT_READER = r'''import json, sys
 nonce = "#" + sys.argv[1]
 for line in sys.stdin:
@@ -81,6 +143,7 @@ class MachineRuntime:
         self._procs: dict[int, tuple[int, str]] = {}
         self._procs_at = 0.0
         self._bg: set[asyncio.Task] = set()
+        self._models: tuple[float, list[str]] = (0.0, [])
 
     def start(self) -> None:
         if not self._task:
@@ -315,7 +378,10 @@ class MachineRuntime:
         overrides the machine's new-session model. `resume` (Claude Code): a conversation id to continue."""
         m = self.machine
         if m.agent_kind == "hermes":     # only an explicit request: the machine's model field has always been Claude's
-            return "hermes" + (f" --model {ssh.q(model)}" if model else "")
+            if not model:
+                return "hermes"
+            provider, name = split_provider(model)
+            return "hermes" + (f" --provider {ssh.q(provider)}" if provider else "") + f" --model {ssh.q(name)}"
         model = model or m.new_session_model
         args = ["claude", "-n", name]
         if resume:
@@ -434,19 +500,28 @@ class MachineRuntime:
         if not SESSION_RE.match(session) or not MODEL_RE.match(model) or model.startswith("-"):
             raise AgentError("invalid session or model name")
         if self.machine.agent_kind == "hermes":
-            target, provider = (model, "") if model else await self.hermes_default_model()
+            provider, target = split_provider(model) if model else await self.hermes_default_model()
             if not target:
                 return "Hermes' default model is not known: it applies when the session starts again"
             cmd = f"/model {target}" + (f" --provider {provider}" if provider else "") + " --session"
+            pane = f"={session}:"
+            capture = self._tmux("capture-pane", "-p", "-t", pane)
             async with self._locks.setdefault(session, asyncio.Lock()):
-                pane = f"={session}:"
                 await asyncio.sleep(1.5)                 # let the TUI return to its prompt
+                before = (await self._poll(capture, timeout=10) or "").count("Model switched")
                 await self._sh(self._tmux("send-keys", "-t", pane, "-l", "--", cmd))
                 await asyncio.sleep(0.5)
                 await self._sh(self._tmux("send-keys", "-t", pane, "Enter"))
-                await asyncio.sleep(4)
+                # a custom provider's catalog fetch takes ~20 s; a prompt typed meanwhile would be rejected
+                for _ in range(SWITCH_WAIT_S):
+                    await asyncio.sleep(1)
+                    if (await self._poll(capture, timeout=10) or "").count("Model switched") > before:
+                        break
+                else:
+                    log.warning("[%s] %s: no 'Model switched' after %d s", self.machine.name, session, SWITCH_WAIT_S)
+                    return f"typed /model {target}, but Hermes did not confirm the switch"
             log.info("[%s] %s: model switched to %s", self.machine.name, session, target)
-            return f"switched to {target} (/model)"
+            return f"switched to {(provider + ':') if provider else ''}{target} (/model)"
         path = await self.claude_transcript(session)
         sid = path.rsplit("/", 1)[-1][:-len(".jsonl")] if path else ""
         if sid and not await self._sh(f"[ -s {ssh.q(path)} ] && printf y", timeout=15):
@@ -457,11 +532,32 @@ class MachineRuntime:
                  " (same conversation)" if sid else "")
         return f"restarted on {model or 'the default model'}" + (", same conversation" if sid else "")
 
+    async def list_models(self) -> list[str]:
+        """Model names to offer for new sessions: Claude Code's from CLAUDE_MODELS, Hermes' from its own cached
+        provider lists ("provider:model"). Cached for 10 minutes; [] when Hermes' list cannot be read."""
+        if self.machine.agent_kind != "hermes":
+            return list(CLAUDE_MODELS)
+        at, cached = self._models
+        if cached and time.time() - at < MODELS_TTL:
+            return cached
+        if self.state != "ready":
+            return cached
+        try:
+            out = await self._sh(f"python3 -I -c {ssh.q(HERMES_MODELS)} 2>/dev/null", timeout=20)
+            found = json.loads(out.strip() or "[]")
+        except (AgentError, OSError, asyncio.TimeoutError, ValueError) as e:
+            log.info("[%s] Hermes' model list could not be read: %s", self.machine.name, _short(e))
+            return cached
+        models = list(dict.fromkeys(x for x in found if isinstance(x, str) and model_ok(x)))[:MODELS_MAX]
+        self._models = (time.time(), models)
+        return models
+
     async def hermes_default_model(self) -> tuple[str, str]:
-        """(model.default, model.provider) from ~/.hermes/config.yaml ("" where not found)."""
+        """(model.provider, model.default) from ~/.hermes/config.yaml ("" where not found)."""
         out = await self._sh("awk '/^model:/{m=1;next} m&&/^[^ ]/{exit} m&&($1==\"default:\"||$1==\"provider:\")"
                              "{print $1, $2}' \"$HOME/.hermes/config.yaml\" 2>/dev/null", timeout=15)
-        return hermes_model_config(out)
+        model, provider = hermes_model_config(out)
+        return provider, model
 
     async def context_tokens(self, session: str) -> int | None:
         """Context size of the agent's conversation in `session` after its last turn (None: unknown).
@@ -664,6 +760,7 @@ class MachineRuntime:
 
 
 ROUTE_IDLE_S = 15 * 60
+SWITCH_WAIT_S = 45
 _EXIT = re.compile(r"\b(disconnect|(leave|exit|end|close|quit) (the |this )?(session|tmux|connection)|"
                    r"stop talking to (it|the session)|that'?s all for (the|this) session)\b", re.I)
 

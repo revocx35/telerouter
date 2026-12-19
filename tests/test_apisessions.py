@@ -305,9 +305,17 @@ class _Sh(MachineRuntime):
     def __init__(self, kind):
         super().__init__(object(), Machine(name="m", host="h", username="u", agent_kind=kind))
         self.state, self.cmds, self.started = "ready", [], []
+        self.switches, self.confirms = 0, True
+        self.models_json = '["deepseek:deepseek-flash", "copilot:gpt-5.4", "deepseek:deepseek-flash", "x; rm -rf /"]'
 
     async def _sh(self, cmd, timeout=30):
         self.cmds.append(cmd)
+        if "send-keys" in cmd and "Enter" in cmd and self.confirms:
+            self.switches += 1
+        if "capture-pane" in cmd:
+            return "old line\n" + "  ✓ Model switched: x\n" * self.switches
+        if "python3 -I -c" in cmd:
+            return self.models_json
         if "awk" in cmd:
             return "default: deepseek-flash\nprovider: deepseek\n"
         if "[ -s" in cmd:
@@ -330,6 +338,9 @@ async def test_switch_model_hermes_types_a_session_scoped_model(monkeypatch):
     assert await rt.switch_model("task-x", "~", "kimi-k2") == "switched to kimi-k2 (/model)"
     assert any("/model kimi-k2 --session" in c for c in rt.cmds)
     rt.cmds.clear()
+    assert await rt.switch_model("task-x", "~", "explabs:claude-opus-5.5") == "switched to explabs:claude-opus-5.5 (/model)"
+    assert any("/model claude-opus-5.5 --provider explabs --session" in c for c in rt.cmds)
+    rt.cmds.clear()
     await rt.switch_model("task-x", "~", "")                      # back to Hermes' default from its config
     assert any("/model deepseek-flash --provider deepseek --session" in c for c in rt.cmds)
     assert not rt.started
@@ -351,3 +362,48 @@ _real_sleep = asyncio.sleep
 
 async def _no_sleep(_s):
     await _real_sleep(0)
+
+
+async def test_switch_model_hermes_says_when_the_switch_was_not_confirmed(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    rt = _Sh("hermes")
+    rt.switches, rt.confirms = 2, False                        # earlier switches are on screen, no new one
+    assert "did not confirm" in await rt.switch_model("task-x", "~", "kimi-k2")
+
+
+def test_hermes_provider_models_launch_with_provider():
+    rt = MachineRuntime(object(), Machine(name="m", host="h", username="u", agent_kind="hermes"))
+    assert rt.launch_command("x", "", "explabs:claude-opus-5.5") == "hermes --provider explabs --model claude-opus-5.5"
+    assert rt.launch_command("x", "", "deepseek-flash") == "hermes --model deepseek-flash"
+
+
+async def test_list_models():
+    rt = _Sh("claude")
+    assert "claude-opus-5-5" in await rt.list_models() and not rt.cmds          # Claude Code: the known list
+    rt = _Sh("hermes")
+    assert await rt.list_models() == ["deepseek:deepseek-flash", "copilot:gpt-5.4"]   # deduplicated, unsafe dropped
+    n = len(rt.cmds)
+    await rt.list_models()
+    assert len(rt.cmds) == n                                                  # cached
+    rt = _Sh("hermes")
+    rt.models_json = "Traceback ..."
+    assert await rt.list_models() == []
+
+
+def test_hermes_models_script_reads_the_cache(tmp_path, monkeypatch):
+    """The script that runs on the Hermes machine, against a fake ~/.hermes."""
+    import subprocess, sys
+    from telerouter.agents.machine import HERMES_MODELS
+    h = tmp_path / ".hermes"
+    h.mkdir()
+    (h / "config.yaml").write_text("model:\n  default: deepseek-flash\n  provider: deepseek\nproviders:\n  explabs:\n"
+                                   "    base_url: https://api.example.test/v1\n    api_mode: chat_completions\n"
+                                   "toolsets: []\n")
+    (h / "provider_models_cache.json").write_text(json.dumps({
+        "deepseek": {"models": ["deepseek-flash", "deepseek-v4-pro"]},
+        "custom:https://api.example.test/v1#ab12": {"models": ["claude-opus-5.5", {"id": "glm-5"}]},
+        "custom:https://unnamed.test/v1#cd34": {"models": ["lost"]}}))
+    out = subprocess.run([sys.executable, "-I", "-c", HERMES_MODELS], capture_output=True, text=True,
+                         env={"HOME": str(tmp_path)}, check=True).stdout
+    assert json.loads(out) == ["deepseek:deepseek-flash", "deepseek:deepseek-flash", "deepseek:deepseek-v4-pro",
+                               "explabs:claude-opus-5.5", "explabs:glm-5"]
