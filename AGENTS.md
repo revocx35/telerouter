@@ -210,6 +210,10 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Context size: Hermes' hooks and `state.db` hold only cumulative token counts, so telerouter reads the status
   bar (`☤ model · ~75.5K/1M · ...`, `hermes_context_size`); Hermes draws that part only in panes >= 76 columns,
   narrower panes give "unknown" and no reminder. Never resize a pane to get it (see the tmux page note).
+- **Never type `/model` into a Claude Code session** (2.1.348): it prints "saved as your default for new sessions" and
+  writes `"model"` into the owner's `~/.claude/settings.json`, changing every later session on that machine. Switch a
+  session's model by restarting it with `--resume <id> --model <m>` (`switch_model`). Hermes' `/model` (0.22.4) is
+  session-scoped unless `--global` is given; telerouter still passes `--session` explicitly.
 - **Claude Code ends some turns without the Stop hook**: on a subscription usage limit it prints "You've hit
   your session limit · resets …" and ends the turn (transcript: assistant text + `system`/`turn_duration`).
   `AgentRuntime._watch_turn_end` tails the transcript during a voice request and answers with that text,
@@ -444,11 +448,16 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.36.0, 2026-12-15)
+## Status (v0.37.0, 2026-12-19)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.37.0 (2026-12-19, owner: "a model selector for scheduled tasks, for both Hermes and Claude Code"): `ScheduledTask.model`
+(sessions only; the form offers a datalist from `/api/tasks` `models`, free text allowed). New sessions start with
+`--model`; a kept session whose model changed is switched by `MachineRuntime.switch_model` (Hermes `/model … --session`,
+Claude Code restart with `--resume <id> --model`). Agent-conversation tasks keep the agent's model. 407 tests pass.
 
 0.36.0 (2026-12-15, owner: Hermes said the lights "were already on" while they were off, from a 392k-token
 conversation; "the agent instructions should make the agent clear itself when it grows too much"): `Agent.context_limit_k`

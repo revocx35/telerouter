@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 import asyncssh
 
-from ..models import Machine
+from ..models import MODEL_RE, Machine
 from .. import tmux as tmuxmod
 from . import ssh
 from .drivers import claude_dialog_keys, claude_reset_keys, hermes_context_size, hermes_reset_keys
@@ -309,15 +309,17 @@ class MachineRuntime:
         self.refresh()
 
     # -- starting a session ---------------------------------------------------------------------------
-    def launch_command(self, name: str, files_dir: str = "", model: str = "") -> str:
+    def launch_command(self, name: str, files_dir: str = "", model: str = "", resume: str = "") -> str:
         """The agent's command line. `files_dir` (Sessions API): a folder on the machine holding settings.json,
-        mcp.json and extra-ca.pem for this session only (Claude Code). `model` (Sessions API) overrides the
-        machine's new-session model."""
+        mcp.json and extra-ca.pem for this session only (Claude Code). `model` (Sessions API, scheduled tasks)
+        overrides the machine's new-session model. `resume` (Claude Code): a conversation id to continue."""
         m = self.machine
         if m.agent_kind == "hermes":     # only an explicit request: the machine's model field has always been Claude's
             return "hermes" + (f" --model {ssh.q(model)}" if model else "")
         model = model or m.new_session_model
         args = ["claude", "-n", name]
+        if resume:
+            args += ["--resume", resume]
         if files_dir:
             args += ["--settings", f"{files_dir}/settings.json", "--mcp-config", f"{files_dir}/mcp.json"]
         if model:
@@ -331,7 +333,7 @@ class MachineRuntime:
         return cmd
 
     async def new_session(self, name: str, workdir: str = "~", by_admin: bool = False, by_api: bool = False,
-                          files_dir: str = "", model: str = "") -> dict:
+                          files_dir: str = "", model: str = "", resume: str = "") -> dict:
         """Start a tmux session `name` with a fresh agent in `workdir` (created if missing); returns its listing.
         Agents need the machine's allow_new_sessions; the admin's scheduled tasks (`by_admin`) do not; the
         Sessions API (`by_api`) needs allow_api_sessions instead."""
@@ -353,7 +355,7 @@ class MachineRuntime:
             raise AgentError(f"a session called {name} already exists on {m.name}")
         rest = workdir[1:].lstrip("/") if workdir.startswith("~") else ""
         target = ('"$HOME"' + (f"/{ssh.q(rest)}" if rest else "")) if workdir.startswith("~") else ssh.q(workdir)
-        inner = (f'{_paths()}; {self.launch_command(name, files_dir, model)}; echo; echo "the agent exited"; '
+        inner = (f'{_paths()}; {self.launch_command(name, files_dir, model, resume)}; echo; echo "the agent exited"; '
                  f'exec "${{SHELL:-sh}}" -l')
         out = await self._sh(f'{_paths()}; D={target}; {{ mkdir -p "$D" && tmux new-session -d -s {ssh.q(name)} '
                              f'-c "$D" {ssh.q(inner)} && printf "ok %s" "$D"; }} 2>&1')
@@ -423,6 +425,43 @@ class MachineRuntime:
         await self._sh(self._tmux("kill-session", "-t", "=" + session) + " 2>/dev/null")
         log.info("[%s] closed the tmux session %s", self.machine.name, session)
         self.refresh()
+
+    async def switch_model(self, session: str, workdir: str, model: str) -> str:
+        """Put the agent in an existing session on `model` ("" = the default), keeping its conversation; returns
+        what was done. Hermes: `/model <m> --session` (session-scoped; without --session it may be saved as the
+        default). Claude Code: its /model always saves the choice as the owner's default for every new session,
+        so the session is restarted with `--resume <conversation> --model <m>` instead."""
+        if not SESSION_RE.match(session) or not MODEL_RE.match(model) or model.startswith("-"):
+            raise AgentError("invalid session or model name")
+        if self.machine.agent_kind == "hermes":
+            target, provider = (model, "") if model else await self.hermes_default_model()
+            if not target:
+                return "Hermes' default model is not known: it applies when the session starts again"
+            cmd = f"/model {target}" + (f" --provider {provider}" if provider else "") + " --session"
+            async with self._locks.setdefault(session, asyncio.Lock()):
+                pane = f"={session}:"
+                await asyncio.sleep(1.5)                 # let the TUI return to its prompt
+                await self._sh(self._tmux("send-keys", "-t", pane, "-l", "--", cmd))
+                await asyncio.sleep(0.5)
+                await self._sh(self._tmux("send-keys", "-t", pane, "Enter"))
+                await asyncio.sleep(4)
+            log.info("[%s] %s: model switched to %s", self.machine.name, session, target)
+            return f"switched to {target} (/model)"
+        path = await self.claude_transcript(session)
+        sid = path.rsplit("/", 1)[-1][:-len(".jsonl")] if path else ""
+        if sid and not await self._sh(f"[ -s {ssh.q(path)} ] && printf y", timeout=15):
+            sid = ""                                    # no message yet: nothing to resume
+        await self.kill_session(session)
+        await self.new_session(session, workdir, by_admin=True, model=model, resume=sid)
+        log.info("[%s] %s: restarted on model %s%s", self.machine.name, session, model or "default",
+                 " (same conversation)" if sid else "")
+        return f"restarted on {model or 'the default model'}" + (", same conversation" if sid else "")
+
+    async def hermes_default_model(self) -> tuple[str, str]:
+        """(model.default, model.provider) from ~/.hermes/config.yaml ("" where not found)."""
+        out = await self._sh("awk '/^model:/{m=1;next} m&&/^[^ ]/{exit} m&&($1==\"default:\"||$1==\"provider:\")"
+                             "{print $1, $2}' \"$HOME/.hermes/config.yaml\" 2>/dev/null", timeout=15)
+        return hermes_model_config(out)
 
     async def context_tokens(self, session: str) -> int | None:
         """Context size of the agent's conversation in `session` after its last turn (None: unknown).
@@ -654,3 +693,14 @@ def is_exit(text: str, agent_name: str = "") -> bool:
 def claude_project_dir(cwd: str) -> str:
     """Claude Code's folder name for a working directory: every non-alphanumeric character becomes '-'."""
     return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
+def hermes_model_config(text: str) -> tuple[str, str]:
+    """(model, provider) from awk's "default: x" / "provider: y" lines; unsafe values are dropped."""
+    found = {}
+    for line in text.splitlines():
+        k, _, v = line.strip().partition(" ")
+        v = v.strip().strip("\"'")
+        if k in ("default:", "provider:") and v and MODEL_RE.match(v) and not v.startswith("-"):
+            found.setdefault(k[:-1], v)
+    return found.get("default", ""), found.get("provider", "")

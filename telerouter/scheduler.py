@@ -170,6 +170,8 @@ class Scheduler:
             raise AgentError("it is running right now")
         run = {"id": secrets.token_hex(3), "trigger": trigger, "status": "running", "started": time.time(),
                "ended": None, "where": self.where(t), "reply": "", "error": ""}
+        if t.target != "agent":
+            run["model"] = t.model
         self._record(t, run)
         task = asyncio.create_task(self._run(t, run))
         self.running[t.id] = task
@@ -276,7 +278,7 @@ class Scheduler:
             name = f"{task_slug(t.name, 28)}-{stamp}"
             if await mrt.has_session(name):
                 name += "-" + secrets.token_hex(2)
-            await mrt.new_session(name, t.folder, by_admin=True)
+            await mrt.new_session(name, t.folder, by_admin=True, model=t.model)
             s["sessions"].append(name)
             self._save()
             await self._prune(t, mrt)
@@ -288,11 +290,18 @@ class Scheduler:
                 log.info("task %s: no Claude Code is running in %s - starting it again", t.name, name)
                 await mrt.kill_session(name)
             if not await mrt.has_session(name):
-                await mrt.new_session(name, t.folder, by_admin=True)
+                await mrt.new_session(name, t.folder, by_admin=True, model=t.model)
                 s["reminded"] = 0
+                s["model"] = t.model
                 if name not in s["sessions"]:
                     s["sessions"] = [name]
                 self._save()
+            elif s.get("model", "") != t.model and (t.model or "model" in s):
+                # the task's model changed since the session started (no record = started on the default)
+                run["model_note"] = await mrt.switch_model(name, t.folder, t.model)
+                s["model"] = t.model
+                self._save()
+                log.info("task %s: %s", t.name, run["model_note"])
         run["session"] = name
         reply = await mrt.ask(name, t.prompt, "", header=self._header(t, run), timeout=timeout)
         if t.target == "task_session" and t.context_limit_k:

@@ -1219,6 +1219,7 @@ async function tasksPage(main) {
     return el("div", { class: "card" },
       el("div", { class: "row" }, stateDot(status), el("h2", {}, t.name), el("span", { class: "chip" }, t.schedule_text),
         el("span", { class: "chip" }, t.where), t.target === "task_session" && t.context_limit_k ? el("span", { class: "chip" }, `advised context ${t.context_limit_k}k`) : "",
+        t.target !== "agent" && t.model ? el("span", { class: "chip" }, `model ${t.model}`) : "",
         t.enabled ? "" : el("span", { class: "chip warn" }, "off"), el("span", { class: "spacer" }),
         t.running ? el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/stop`), "Stopped"); load(); } }, "Stop run")
           : el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/run`), "Started"); load(); } }, "Run now"),
@@ -1233,10 +1234,12 @@ async function tasksPage(main) {
           el("td", {}, when(r.started), r.trigger === "manual" ? el("span", { class: "muted" }, " (by hand)") : ""),
           el("td", {}, el("span", { class: "chip " + (r.status === "ok" ? "ok" : r.status === "running" ? "warn" : "bad") }, r.status),
             r.session ? el("div", { class: "muted mono" }, r.session) : "",
+            r.model ? el("div", { class: "muted" }, r.model) : "",
             r.context_k !== undefined ? el("div", { class: "muted" }, `context ${r.context_k}k`) : ""),
           el("td", {}, r.ended ? `${Math.max(1, Math.round((r.ended - r.started) / 60))} min` : ""),
           el("td", {}, r.error ? el("span", { class: "err" }, r.error) : "",
             r.reply ? (r.reply.length > 200 ? el("details", {}, el("summary", {}, r.reply.slice(0, 200) + "…"), el("pre", { class: "screen" }, r.reply)) : r.reply) : "",
+            r.model_note ? el("div", { class: "muted" }, `model: ${r.model_note}`) : "",
             r.context_note ? el("div", { class: "muted" }, r.context_note) : "",
             r.messaged !== undefined ? el("div", { class: "muted" }, r.messaged ? `sent to Telegram (${r.messaged} chat${r.messaged > 1 ? "s" : ""})` : "no Telegram chat online; kept on the Messages page") : "",
             r.messaged_error ? el("div", { class: "muted" }, `Telegram message failed: ${r.messaged_error}`) : "")))) : null);
@@ -1244,15 +1247,18 @@ async function tasksPage(main) {
   function taskForm(t) {
     const isNew = !t;
     t = t || { name: "", prompt: "", enabled: true, target: "agent", agent_id: "", machine_id: (data.machines[0] || {}).id || "", folder: "~",
-      session_name: "", keep_sessions: 3, context_limit_k: 300, schedule: "daily", times: ["09:00"], days: [], every_minutes: 60, at: "", cron: "",
+      session_name: "", keep_sessions: 3, context_limit_k: 300, model: "", schedule: "daily", times: ["09:00"], days: [], every_minutes: 60, at: "", cron: "",
       timezone: data.timezone, timeout_minutes: 60, calls: "agent", messages: "agent" };
     const box = (...kids) => el("div", {}, ...kids);
     const agentBox = box(data.agents.length > 1 ? field("Agent", sel("agent_id", t.agent_id || data.default_agent_id, data.agents.map(a => [a.id, a.name]))) : "",
-      el("p", { class: "hint" }, "Typed into the agent's ongoing conversation: it remembers earlier runs and everything else you talked about. While a run is going on, voice requests to it get \"busy with the scheduled task\"."));
+      el("p", { class: "hint" }, "Typed into the agent's ongoing conversation: it remembers earlier runs and everything else you talked about. While a run is going on, voice requests to it get \"busy with the scheduled task\". It runs on the agent's own model (Agents & machines); to pick a model for a task, run it in a session."));
     const machineHint = el("p", { class: "hint" });
+    const modelList = el("datalist", { id: "task-models" });
+    const modelHint = el("span");
     const sessBox = box(el("div", { class: "form2" },
       field("Machine", sel("machine_id", t.machine_id, data.machines.map(m => [m.id, m.name]))),
-      field("Folder", inp("folder", t.folder), "Created if missing.")), machineHint);
+      field("Folder", inp("folder", t.folder), "Created if missing."),
+      field("Model", inp("model", t.model || "", { list: "task-models", autocomplete: "off", maxlength: 80 }), modelHint)), modelList, machineHint);
     const newBox = box(field("Keep the sessions of the last … runs", num("keep_sessions", t.keep_sessions, { min: 1, max: 20 }), "Each run starts a fresh session (<name>-MMDD-HHMM); older ones are closed."));
     const ownBox = box(el("div", { class: "form2" },
       field("Session name", inp("session_name", t.session_name, { placeholder: t.tmux_name || "task-<name>" }), "Started on the first run, then reused."),
@@ -1272,7 +1278,12 @@ async function tasksPage(main) {
       newBox.classList.toggle("hidden", target.value !== "new_session");
       ownBox.classList.toggle("hidden", target.value !== "task_session");
       const m = data.machines.find(x => x.id === $("[name=machine_id]", sessBox).value);
-      machineHint.textContent = m ? `Sessions run ${m.agent_kind === "hermes" ? "Hermes" : "Claude Code"} as the machine's SSH user, with its settings for new sessions (model ${m.new_session_model || "default"}, permission mode ${m.new_session_permission_mode}; edit them under Agents & machines). Nobody can answer a permission prompt during a run, so use a mode that doesn't ask.${m.agent_kind === "hermes" ? " Hermes shows its context size only in panes at least 76 columns wide." : ""}` : "Add a machine under Agents & machines first.";
+      const hermes = m && m.agent_kind === "hermes";
+      modelList.replaceChildren(...((data.models || {})[hermes ? "hermes" : "claude"] || []).map(x => el("option", { value: x })));
+      $("[name=model]", sessBox).placeholder = hermes ? "Hermes' default" : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
+      modelHint.textContent = hermes ? "Any name Hermes' --model takes. Empty = Hermes' default. A kept session switches with /model … --session."
+        : "Pick one or type any Claude model id. Empty = the machine's model for new sessions. A kept session restarts on the new model and resumes its conversation.";
+      machineHint.textContent = m ? `Sessions run ${hermes ? "Hermes" : "Claude Code"} as the machine's SSH user, with its settings for new sessions (model ${m.new_session_model || "default"} unless the task picks one, permission mode ${m.new_session_permission_mode}; edit them under Agents & machines). Nobody can answer a permission prompt during a run, so use a mode that doesn't ask.${m.agent_kind === "hermes" ? " Hermes shows its context size only in panes at least 76 columns wide." : ""}` : "Add a machine under Agents & machines first.";
       for (const [v, b] of [["daily", dailyBox], ["interval", intervalBox], ["once", onceBox], ["cron", cronBox]]) b.classList.toggle("hidden", kind.value !== v);
     }
     const f = el("div", {},

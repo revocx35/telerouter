@@ -657,6 +657,9 @@ class ScheduledTask(BaseModel):
     session_name: str = ""            # task_session: its tmux session ("" = task-<name>)
     keep_sessions: int = Field(default=3, ge=1, le=20)        # new_session: the last runs' sessions kept
     context_limit_k: int = Field(default=0, ge=0, le=2000)    # task_session: gentle reminder above this (k tokens)
+    # sessions: the model the agent runs on ("" = the machine's new-session model for Claude Code, Hermes' own
+    # default). agent: unused, the agent keeps its own model (its conversation is shared with voice requests)
+    model: str = ""
     schedule: Literal["daily", "interval", "once", "cron"] = "daily"
     times: list[str] = Field(default_factory=lambda: ["09:00"], max_length=24)   # daily: HH:MM
     days: list[int] = Field(default_factory=list)            # daily: 0 = Monday; empty = every day
@@ -679,6 +682,14 @@ class ScheduledTask(BaseModel):
         if isinstance(data, dict) and "messages" not in data and data.get("calls") == "task":
             data = {**data, "messages": "task"}
         return data
+
+    @field_validator("model")
+    @classmethod
+    def _model(cls, v: str) -> str:
+        v = v.strip()
+        if not MODEL_RE.match(v) or v.startswith("-"):
+            raise ValueError("invalid model name")
+        return v
 
     @field_validator("name")
     @classmethod

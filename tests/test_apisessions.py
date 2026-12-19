@@ -285,3 +285,69 @@ def test_launch_command_model_override():
     rt.machine.agent_kind = "hermes"
     assert rt.launch_command("x", "", "anthropic/claude-opus-5-5") == "hermes --model anthropic/claude-opus-5-5"
     assert rt.launch_command("x") == "hermes"               # the machine's (Claude) model is not passed to Hermes
+
+
+def test_launch_command_resumes_a_conversation():
+    rt = MachineRuntime(object(), Machine(name="m", host="h", username="u"))
+    cmd = rt.launch_command("task-x", "", "claude-haiku-5-5", "0123abcd-0000-0000-0000-000000000000")
+    assert "--resume 0123abcd-0000-0000-0000-000000000000" in cmd and "--model claude-haiku-5-5" in cmd
+
+
+def test_hermes_model_config():
+    from telerouter.agents.machine import hermes_model_config
+    assert hermes_model_config("default: deepseek-flash\nprovider: deepseek\n") == ("deepseek-flash", "deepseek")
+    assert hermes_model_config('default: "a/b"\n') == ("a/b", "")
+    assert hermes_model_config("default: $(id)\nprovider: -x\n") == ("", "")
+
+
+class _Sh(MachineRuntime):
+    """A MachineRuntime whose shell commands are recorded instead of run."""
+    def __init__(self, kind):
+        super().__init__(object(), Machine(name="m", host="h", username="u", agent_kind=kind))
+        self.state, self.cmds, self.started = "ready", [], []
+
+    async def _sh(self, cmd, timeout=30):
+        self.cmds.append(cmd)
+        if "awk" in cmd:
+            return "default: deepseek-flash\nprovider: deepseek\n"
+        if "[ -s" in cmd:
+            return "y"
+        return ""
+
+    async def claude_transcript(self, session):
+        return "/root/.claude/projects/-root/0123abcd-0000-0000-0000-000000000000.jsonl"
+
+    async def kill_session(self, session):
+        self.cmds.append(f"kill {session}")
+
+    async def new_session(self, name, workdir="~", by_admin=False, by_api=False, files_dir="", model="", resume=""):
+        self.started.append((name, workdir, model, resume))
+
+
+async def test_switch_model_hermes_types_a_session_scoped_model(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    rt = _Sh("hermes")
+    assert await rt.switch_model("task-x", "~", "kimi-k2") == "switched to kimi-k2 (/model)"
+    assert any("/model kimi-k2 --session" in c for c in rt.cmds)
+    rt.cmds.clear()
+    await rt.switch_model("task-x", "~", "")                      # back to Hermes' default from its config
+    assert any("/model deepseek-flash --provider deepseek --session" in c for c in rt.cmds)
+    assert not rt.started
+
+
+async def test_switch_model_claude_restarts_and_resumes(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    rt = _Sh("claude")
+    note = await rt.switch_model("task-x", "~/w", "claude-haiku-5-5")
+    assert note == "restarted on claude-haiku-5-5, same conversation"
+    assert "kill task-x" in rt.cmds and not any("/model" in c for c in rt.cmds)   # never Claude's /model
+    assert rt.started == [("task-x", "~/w", "claude-haiku-5-5", "0123abcd-0000-0000-0000-000000000000")]
+    with pytest.raises(AgentError):
+        await rt.switch_model("task-x", "~", "--bad")
+
+
+_real_sleep = asyncio.sleep
+
+
+async def _no_sleep(_s):
+    await _real_sleep(0)

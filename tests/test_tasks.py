@@ -126,6 +126,8 @@ class _Machine:
         self.tokens = 1000
         self.answer = "keeping it"
         self.exited: set[str] = set()                              # sessions whose claude has quit
+        self.models: dict[str, str] = {}
+        self.switched: list[tuple] = []
 
     async def claude_transcript(self, session):
         return "" if session in self.exited else f"/root/.claude/projects/-root/{session}.jsonl"
@@ -133,10 +135,16 @@ class _Machine:
     async def has_session(self, name):
         return name in self.sessions
 
-    async def new_session(self, name, workdir="~", by_admin=False):
+    async def new_session(self, name, workdir="~", by_admin=False, model=""):
         assert by_admin
         self.sessions.append(name)
+        self.models[name] = model
         return {"name": name}
+
+    async def switch_model(self, session, workdir, model):
+        self.switched.append((session, model))
+        self.models[session] = model
+        return f"restarted on {model or 'the default model'}, same conversation"
 
     async def kill_session(self, name):
         self.killed.append(name)
@@ -501,3 +509,70 @@ def test_tasks_via_the_api(c):
     assert listed["machines"][0]["name"] == "lxc" and listed["tasks"][0]["runs"]
     assert c.delete(f"/api/tasks/{t['id']}", headers=h).status_code == 200
     assert c.get("/api/tasks").json()["tasks"] == []
+
+
+async def test_sessions_start_on_the_tasks_model(tmp_path):
+    e = _Eng(tmp_path)
+    m = e.store.config.machines[0]
+    t = task(target="new_session", machine_id=m.id, model="claude-haiku-5-5")
+    e.store.config.tasks.append(t)
+    sch = Scheduler(e)
+    sch.run_now(t)
+    await _settle(sch)
+    mrt = e.machine_rts[m.id]
+    run = sch.st(t.id)["runs"][-1]
+    assert mrt.models[run["session"]] == "claude-haiku-5-5" and run["model"] == "claude-haiku-5-5"
+
+
+async def test_a_kept_session_switches_when_the_model_changes(tmp_path):
+    e = _Eng(tmp_path)
+    m = e.store.config.machines[0]
+    t = task(target="task_session", machine_id=m.id, model="claude-opus-5-5")
+    e.store.config.tasks.append(t)
+    sch = Scheduler(e)
+    mrt = e.machine_rts[m.id]
+
+    async def run():
+        sch.run_now(t)
+        await _settle(sch)
+        return sch.st(t.id)["runs"][-1]
+
+    r = await run()
+    assert mrt.models["task-mail-summary"] == "claude-opus-5-5" and not mrt.switched and "model_note" not in r
+    await run()
+    assert not mrt.switched                                        # same model: left alone
+    t.model = "claude-haiku-5-5"
+    r = await run()
+    assert mrt.switched == [("task-mail-summary", "claude-haiku-5-5")]
+    assert r["model_note"] == "restarted on claude-haiku-5-5, same conversation" and r["status"] == "ok"
+    t.model = ""
+    await run()                                                    # back to the default
+    assert mrt.switched[-1] == ("task-mail-summary", "")
+    await run()
+    assert len(mrt.switched) == 2
+
+
+async def test_a_session_from_before_models_is_left_alone(tmp_path):
+    e = _Eng(tmp_path)
+    m = e.store.config.machines[0]
+    t = task(target="task_session", machine_id=m.id)
+    e.store.config.tasks.append(t)
+    sch = Scheduler(e)
+    mrt = e.machine_rts[m.id]
+    mrt.sessions.append("task-mail-summary")                       # running since before 0.37, no "model" kept
+    sch.st(t.id)["sessions"] = ["task-mail-summary"]
+    sch.run_now(t)
+    await _settle(sch)
+    assert not mrt.switched
+    t.model = "sonnet"
+    sch.run_now(t)
+    await _settle(sch)
+    assert mrt.switched == [("task-mail-summary", "sonnet")]
+
+
+def test_task_model_names_are_checked():
+    assert task(model=" claude-opus-5-5 ").model == "claude-opus-5-5"
+    assert task(model="anthropic/claude-opus-5-5").model == "anthropic/claude-opus-5-5"
+    for bad in ("x; rm -rf /", "--dangerously-skip-permissions", "a b", "$(id)"):
+        with pytest.raises(ValidationError):
+            task(model=bad)
