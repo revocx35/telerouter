@@ -1,3 +1,3 @@
 """telerouter: agentic smart-speaker manager and voice router."""
 
-__version__ = "0.38.2"
+__version__ = "0.39.0"

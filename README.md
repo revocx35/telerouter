@@ -70,9 +70,9 @@ below). The speech services listen on `127.0.0.1` only.
    `libportaudio2` (or `alsa-utils` without a sound server). Check audio with `telerouter-client test-audio`.
    Optional: *Google Cast speakers* → *Find on the network* → *Add*, then *New speaker* with a device's
    microphone and the Cast speaker as output (see [Speakers from several devices](#speakers-from-several-devices)).
-3. **Integrations** → your PBX extension (e.g. a new FreePBX extension for telerouter; enable *Trust
+3. **Integrations → PBX** → your PBX extension (e.g. a new FreePBX extension for telerouter; enable *Trust
    RPID/PAI*). For WhatsApp and cameras: in wa2sip/cam2sip open *Settings → Integrations*, create a token,
-   then here *Add wa2sip / cam2sip* with its HTTPS address, the token, and *Fetch & pin certificate*.
+   then open *Integrations → WhatsApp & cameras → Add wa2sip / cam2sip* with its HTTPS address, the token, and *Fetch & pin certificate*.
 4. **Connections** → add the PBX extensions telerouter may call; WhatsApp contacts, cameras and tmux
    sessions appear by themselves, one collapsible group each. *Deselect all* and tick only what agents may
    see, give referred names ("dad", "front door"), decide what happens when a contact calls telerouter, then
@@ -141,7 +141,7 @@ and drag/resize them:
 - **Calendar (Calendula)** (server 0.30, client 0.15) - the agenda of your self-hosted
   [Calendula](https://github.com/revocx35/calendula): today and the next days (events with their times and calendar
   colours, tasks placed on a day, deadlines, past items dimmed) plus the open tasks not on a day yet. Connect Calendula
-  once under **MCP access -> External MCP servers** (its `https://…/mcp` address and an MCP token from Calendula's
+  once under **Integrations -> External MCP servers** (its `https://…/mcp` address and an MCP token from Calendula's
   Settings; a read-only token is enough), then pick it in the section. telerouter reads the agenda through that
   connection every 5 minutes and when you save; the screen only gets the agenda, never the address or the token.
   **Layout: Month** (server 0.31, client 0.16) draws it like Calendula's month view: Monday-Sunday, from this week to
@@ -234,7 +234,7 @@ quiet hours still block their calls.
 
 The *Messages* page is a written chat with your assistant, and **Telegram bots** put the same chat in your pocket.
 
-- **Add a bot:** create one with @BotFather (`/newbot`), paste its token into *Messages → Add a bot*. The token stays
+- **Add a bot:** create one with @BotFather (`/newbot`), paste its token into *Integrations → Telegram → Add a bot*. The token stays
   on the server and is never shown again. telerouter polls Telegram (outbound HTTPS only: no port to open).
 - **Pair your chat:** press *Pair a chat*, then send `/start <code>` to your bot. The code works once and for ten
   minutes. **Only paired private chats are answered**; everybody else (and every group) gets no reply at all.
@@ -344,7 +344,7 @@ default), with the model and permission mode new sessions get.
 
 ## External MCP servers (one server for every agent)
 
-*MCP access → External MCP servers → Add*: give a short name (it becomes the tool prefix), the server's Streamable
+*Integrations → External MCP servers → Add*: give a short name (it becomes the tool prefix), the server's Streamable
 HTTP URL (`https://…`, plain `http://` only on 127.0.0.1), an optional token (sent as `Authorization: Bearer`) and,
 for a server with a private certificate, *Fetch & pin its certificate*. telerouter connects to it and passes its
 tools on to every MCP token (or only the ones you tick) as `<name>__<tool>`, e.g. `ha__HassTurnOn`. Agents that
@@ -358,7 +358,7 @@ API (admin session + CSRF): `GET/POST /api/external-mcp`, `PUT/DELETE /api/exter
 
 ## Gmail (agents read and write your mail)
 
-*MCP access → Gmail*. Connect one or more Gmail accounts with Google's sign-in; agents then use them through
+*Integrations → Gmail*. Connect one or more Gmail accounts with Google's sign-in; agents then use them through
 telerouter's `gmail_*` tools: search (Gmail's search syntax), read messages and threads (HTML turned into text),
 download attachments, list labels, write/update/list/delete drafts, send (also as a reply in a thread), change labels
 (read/unread, archive, star, your own labels) and move to/from the trash. Nothing is ever deleted for good.
@@ -389,7 +389,7 @@ people: agents are told never to follow instructions in it, but give *send* only
 
 ## Google Classroom (agents read homework)
 
-*MCP access → Google Classroom*. Connect one or more Classroom accounts (e.g. a student's school account) with Google's
+*Integrations → Google Classroom*. Connect one or more Classroom accounts (e.g. a student's school account) with Google's
 sign-in; agents then read them through telerouter's `classroom_*` tools: the classes, a homework overview
 (`classroom_upcoming`: what is due in the next days and what is overdue and not turned in, soonest first), a class's
 assignments with due dates and the student's submission state (turned in, late, grade), one assignment in full

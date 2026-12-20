@@ -48,6 +48,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - Secrets: tokens are random (`security.new_token`), only `token_hash` is stored; config secrets
   (`password`, `token`) are write-only in the API (`redact()`/`merge()` in web/app.py: an empty value keeps
   the stored one). Add new secret field names to `models.SECRET_FIELDS`.
+- Admin navigation groups service setup under Integrations, including Telegram, Gmail, Classroom and external MCP servers. Keep token permissions in MCP access and chat in Messages.
 - Web UI: vanilla JS, no build step, **no inline script or style** (CSP). Build DOM with `el()`; never
   `innerHTML` with data.
 - Every state-changing admin endpoint is under `/api/` and gets CSRF + session checks from the `Guard`

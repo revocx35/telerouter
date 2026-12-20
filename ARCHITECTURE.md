@@ -740,7 +740,7 @@ friend would otherwise answer into silence. An unknown language is refused befor
 
 ### 6.1 MCP gateway: external MCP servers (`gateway.py`, 0.20)
 
-The admin adds an external MCP server under *MCP access → External MCP servers* (`Config.external_mcp`,
+The admin adds an external MCP server under *Integrations → External MCP servers* (`Config.external_mcp`,
 `ExternalMcpServer` = an `ExtraMcpServer` plus `id`, `tokens`, `hidden_tools`). telerouter is then an MCP **client**
 of it and passes its tools on to its own tokens, so every agent that already has telerouter's MCP gets them with no
 change on the agent's side:

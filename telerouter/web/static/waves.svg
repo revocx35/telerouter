@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 170" fill="none" stroke="#58e4c3" stroke-opacity=".34">
+<defs><path id="a" d="M0 95C160 95 160 5 290 86S430 185 620 10"/><g id="b"><use href="#a"/><use href="#a" transform="rotate(3 320 95)"/><use href="#a" transform="rotate(6 320 95)"/><use href="#a" transform="rotate(9 320 95)"/></g></defs>
+<use href="#b" transform="rotate(-24 320 95)"/><use href="#b" transform="rotate(-12 320 95)"/><use href="#b"/><use href="#b" transform="rotate(12 320 95)"/>
+</svg>

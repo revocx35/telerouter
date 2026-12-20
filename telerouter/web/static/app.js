@@ -208,20 +208,51 @@ function ssoForm(d) {
 }
 
 // ---------------------------------------------------------------------------------------------- shell
-const PAGES = [
-  ["dashboard", "Dashboard"], ["speakers", "Speakers"], ["screens", "Screens"], ["agents", "Agents & machines"], ["tmux", "tmux sessions"],
-  ["messages", "Messages"], ["memory", "Shared memory"], ["tasks", "Scheduled tasks"], ["connections", "Connections"],
-  ["integrations", "Integrations"], ["voice", "Voice & calls"], ["mcp", "MCP access"], ["history", "History"],
-  ["logs", "Logs"], ["account", "Account"],
+const NAV_GROUPS = [
+  ["Workspace", [["dashboard", "Overview"], ["messages", "Messages"], ["tasks", "Scheduled tasks"], ["history", "History"]]],
+  ["Voice & devices", [["speakers", "Speakers"], ["screens", "Screens"], ["connections", "Connections"], ["voice", "Voice & calls"]]],
+  ["Automation", [["agents", "Agents & machines"], ["tmux", "tmux sessions"], ["memory", "Shared memory"]]],
+  ["System", [["integrations", "Integrations"], ["mcp", "MCP access"], ["logs", "Logs"]]],
 ];
-
+const PAGES = [...NAV_GROUPS.flatMap(([, pages]) => pages), ["account", "Account"]];
+const ICONS = {
+  dashboard: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  messages: "M21 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4zM8 9h8m-8 4h5",
+  tasks: "M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-11 5 2 2 4-4",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2",
+  speakers: "M5 2h14v20H5zM12 11a4 4 0 1 0 .01 0M12 6v1",
+  screens: "M2 4h20v13H2zM12 17v4m-5 0h10",
+  connections: "M8 8a3 3 0 1 0 .01-6A3 3 0 0 0 8 8m-6 12v-2a6 6 0 0 1 12 0v2m1-17a3 3 0 0 1 0 6m2 4q5 1 5 7",
+  voice: "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10a7 7 0 0 0 14 0m-7 7v5m-4 0h8",
+  agents: "M4 7h16v13H4zM12 7V3m-1 0h2M8 12v2m8-2v2M2 11v5m20-5v5",
+  tmux: "M2 4h20v16H2zM6 9l3 3-3 3m6 0h5",
+  memory: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  integrations: "M9 3v5m6-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
+  mcp: "M12 2l9 4v5q0 7-9 11-9-4-9-11V6zM8 12l3 3 5-6",
+  logs: "M5 2h10l4 4v16H5zM9 9h6m-6 4h6m-6 4h4",
+  arrow: "M5 12h14m-6-6 6 6-6 6",
+  gmail: "M2 5h20v14H2zM2 6l10 8L22 6",
+  telegram: "M2 11l20-8-5 18-7-6 6-6-9 5z",
+  calls: "M4 3h4l2 5-3 3q2 4 6 6l3-3 5 2v4Q5 23 3 4z",
+};
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
 function shell() {
-  const nav = el("nav", { class: "side" },
+  const nav = el("nav", { class: "side", "aria-label": "Main" },
     el("div", { class: "brand" }, el("img", { src: "/static/icon.svg", alt: "" }), "telerouter"),
-    PAGES.map(([id, t]) => el("a", { href: "#/" + id, "data-p": id }, t)),
+    NAV_GROUPS.map(([title, pages]) => el("section", {}, el("h3", {}, title),
+      pages.map(([id, t]) => el("a", { href: "#/" + id, "data-p": id, onclick: () => menu(false) }, icon(id), t)))),
     APP ? el("div", { class: "phone" }, el("a", { href: "telerouter-app://talk" }, "Talk to Jarvis"),
       el("a", { href: "telerouter-app://assistant" }, "This phone")) : null,
-    el("div", { class: "foot" }, `v${S.version} · ${S.user}`));
+    el("a", { class: "foot", href: "#/account", "data-p": "account", onclick: () => menu(false) },
+      el("b", {}, S.user.slice(0, 1).toUpperCase()), el("span", {}, S.user, el("small", {}, "Account · v" + S.version)), icon("arrow")));
   const scrim = el("div", { class: "scrim", onclick: () => menu(false) });
   // phones: a top bar with the page name and a menu button; the navigation slides in
   const top = el("header", { class: "top" },
@@ -238,34 +269,48 @@ function route() {
   clearInterval(S.timer);
   const raw = location.hash.replace(/^#\//, "") || "dashboard";
   const parts = raw.split("?")[0].split("/");
-  const id = parts[0] || "dashboard";
+  const id = parts[0] === "contacts" ? "connections" : parts[0] || "dashboard";
   const rest = parts.slice(1).filter(x => x !== "");
+  if (S.page !== id) S.section = 0;
   S.page = id;
   menu(false);
-  document.querySelectorAll("nav.side a").forEach(a => a.classList.toggle("active", a.dataset.p === id));
+  document.querySelectorAll("nav.side a").forEach(a => {
+    if (a.classList.toggle("active", a.dataset.p === id)) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
   const t = $("#page-title"), p = PAGES.find(x => x[0] === id);
   if (t) t.textContent = p ? p[1] : "telerouter";
   if (S.dirty && S.dirty() && !confirm("Leave without saving your changes?")) { history.back(); return; }
   S.dirty = null;
-  const fn = { dashboard, speakers, screens: screensPage, agents, tmux: tmuxPage, messages: messagesPage, memory: memoryPage, tasks: tasksPage, connections: connectionsPage, contacts: connectionsPage, integrations, voice, mcp,
+  const fn = { dashboard, speakers, screens: screensPage, agents, tmux: tmuxPage, messages: main => messagesPage(main), memory: memoryPage, tasks: tasksPage, connections: connectionsPage, integrations, voice, mcp,
     history: historyPage, logs, account }[id] || dashboard;
-  const main = $("#main");
+  const main = el("main", { id: "main" });
+  $("#main").replaceWith(main);
+  document.title = (p?.[1] || "Overview") + " · telerouter";
+  window.scrollTo(0, 0);
   main.replaceChildren(el("div", { class: "muted" }, "Loading…"));
   fn(main, rest).catch(e => main.replaceChildren(el("div", { class: "err" }, e.message)));
 }
-function poll(fn, ms) { S.timer = setInterval(() => fn().catch(() => {}), ms); }
+function poll(container, fn, ms) {
+  // A slow initial request can finish after the user has navigated away.
+  if (container.isConnected) S.timer = setInterval(() => fn().catch(() => {}), ms);
+}
 
 // ---------------------------------------------------------------------------------------------- dashboard
 async function dashboard(main) {
   const box = el("div");
-  main.replaceChildren(el("h1", {}, "Dashboard"), box);
+  main.replaceChildren(el("h1", {}, "Overview"), box);
   const [agentsCfg, spCfg] = await Promise.all([api("GET", "/api/agents"), api("GET", "/api/speakers")]);
   let speech = null;
-  api("GET", "/api/speech").then(s => { speech = s; draw(); }).catch(() => {});
   let st = await api("GET", "/api/status");
+  const checkSpeech = () => api("GET", "/api/speech").then(s => { speech = s; draw(); }).catch(() => { speech = null; });
+  checkSpeech();
+  let ticks = 0;
+  const heading = (name, page, count) => el("h2", {}, icon(page), name, el("small", {}, count),
+    el("a", { href: "#/" + page, "aria-label": "Manage " + name }, icon("arrow")));
   function draw() {
     const online = Object.fromEntries(st.speakers.map(c => [c.id, c]));
-    const speakers = el("div", { class: "card" }, el("h2", {}, "Speakers"),
+    const speakers = el("div", { class: "card" }, heading("Speakers", "speakers", spCfg.speakers.length),
       spCfg.speakers.length ? el("table", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "State"), el("th", { class: "hide-sm" }, "Last heard"), el("th", {}, "")),
         spCfg.speakers.map(c => {
           const o = online[c.id];
@@ -275,28 +320,38 @@ async function dashboard(main) {
             el("td", { class: "hide-sm muted" }, o ? (o.last_text || "") : ""),
             el("td", {}, o && o.state === "idle" && c.mic ? el("button", { class: "small", onclick: () => act(() => api("POST", `/api/speakers/${c.id}/talk`), "Listening…") }, "Talk") : ""));
         })) : el("p", { class: "hint" }, "No speakers yet. ", el("a", { href: "#/speakers" }, "Add one")));
-    const agentsBox = el("div", { class: "card" }, el("h2", {}, "Agents"),
+    const agentsBox = el("div", { class: "card" }, heading("Agents", "agents", agentsCfg.agents.length),
       agentsCfg.agents.length ? agentsCfg.agents.map(a => {
         const rt = st.agents[a.id];
         const s = rt ? rt.state : (a.host_key ? "disabled" : "host key not confirmed");
-        return el("div", { class: "row" }, stateDot(s), el("b", {}, a.name), el("span", { class: "muted" }, `${a.kind} on ${a.username}@${a.host}`),
+        return el("div", { class: "row agentline" }, stateDot(s), el("b", {}, a.name), el("span", { class: "muted" }, `${a.kind} on ${a.username}@${a.host}`),
           el("span", { class: "chip" }, s), rt && rt.busy ? el("span", { class: "chip warn" }, "working") : "",
           rt && rt.error ? el("span", { class: "err" }, rt.error) : "");
       }) : el("p", { class: "hint" }, "No agent yet. ", el("a", { href: "#/agents" }, "Add Claude Code or Hermes")));
-    const calls = el("div", { class: "card" }, el("h2", {}, "Calls"),
+    const calls = el("div", { class: "card" }, heading("Calls", "history", st.calls.length),
       st.calls.length ? el("table", {}, st.calls.map(c => el("tr", {},
         el("td", {}, c.direction === "in" ? "← " : "→ ", c.label), el("td", {}, c.mode), el("td", {}, stateDot(c.state), c.state),
         el("td", {}, el("button", { class: "small danger", onclick: () => act(() => api("POST", `/api/calls/${c.id}/hangup`), "Hung up") }, "Hang up")))))
-        : el("p", { class: "hint" }, "No calls right now."));
-    const sys = el("div", { class: "card" }, el("h2", {}, "System"),
-      el("div", { class: "row" }, stateDot(st.pbx.state), "PBX: ", el("b", {}, st.pbx.state), st.pbx.error ? el("span", { class: "err" }, st.pbx.error) : ""),
-      speech ? el("div", { class: "row" }, ["stt", "tts", "wake"].map(k => el("span", {}, stateDot(speech.health[k] ? "ready" : "down"),
-        { stt: "Whisper", tts: "Piper", wake: "openWakeWord" }[k]))) : el("div", { class: "muted" }, "checking speech services…"),
-      el("div", { class: "muted" }, `up ${Math.round(st.uptime / 60)} min`));
-    box.replaceChildren(el("div", { class: "grid" }, speakers, agentsBox, calls, sys));
+        : el("div", { class: "empty" }, icon("calls"), "No active calls"));
+    const mins = Math.floor(st.uptime / 60);
+    const sys = el("section", { class: "health" },
+      el("div", { class: "row" }, el("h2", {}, "System status"),
+        el("span", {}, `Up ${Math.floor(mins / 60)}h ${mins % 60}m`)),
+      el("div", { class: "checks" },
+        el("a", { href: "#/integrations/pbx" }, stateDot(st.pbx.state), "PBX · ", st.pbx.state),
+        ["stt", "tts", "wake"].map(k => el("a", { href: "#/voice" },
+          stateDot(!speech ? "starting" : speech.health[k] ? "ready" : "down"),
+          { stt: "Whisper", tts: "Piper", wake: "openWakeWord" }[k],
+          !speech ? " · checking" : speech.health[k] ? "" : " · down"))),
+      st.pbx.error && el("div", {}, st.pbx.error));
+    box.replaceChildren(sys, el("div", { class: "overview" }, speakers, agentsBox, calls));
   }
   draw();
-  poll(async () => { st = await api("GET", "/api/status"); draw(); }, 2000);
+  poll(main, async () => {
+    st = await api("GET", "/api/status");
+    if (++ticks % 15 === 0) checkSpeech();
+    draw();
+  }, 2000);
 }
 
 // ---------------------------------------------------------------------------------------------- speakers
@@ -307,6 +362,25 @@ function deviceOptions(clients, casts) {
     mics: [["", "none (announcements only)"], ...clients.map(d => [d.id, d.name])],
     outs: [["", "none"], ...clients.map(d => ["client:" + d.id, d.name]), ...casts.map(d => ["cast:" + d.id, `${d.name} (Cast)`])],
   };
+}
+
+// Keep forms mounted when switching sections so unfinished edits survive.
+function settingsTabs(main, title, sections) {
+  const tabs = el("div", { class: "tabs", role: "group", "aria-label": title });
+  const selected = S.section || 0;
+  const panels = sections.map(([name, ...content], i) => {
+    const panel = el("div", { hidden: i !== selected }, content);
+    tabs.append(el("button", { "aria-pressed": String(i === selected), class: i === selected ? "on" : "", onclick: () => {
+      S.section = i;
+      panels.forEach((p, j) => {
+        p.hidden = i !== j;
+        tabs.children[j].classList.toggle("on", i === j);
+        tabs.children[j].setAttribute("aria-pressed", String(i === j));
+      });
+    } }, name));
+    return panel;
+  });
+  main.replaceChildren(el("h1", {}, title), tabs, ...panels);
 }
 
 async function speakers(main) {
@@ -340,10 +414,10 @@ async function speakers(main) {
       field("Wake word", sel("wake_word", (sp.wake_words || [])[0] || "", [["", `default (${settings.voice.wake_words.join(", ")})`], ...wakeModels.map(m => [m.name, m.phrase])])),
       field("Volume %", num("volume", sp.volume, { min: 0, max: 200 })),
       field("Beeps while the agent works", sel("thinking_cue", sp.thinking_cue || "default", [["default", `default (${settings.voice.thinking_cue ? "on" : "off"})`], ["on", "on"], ["off", "off"]])));
-    const card = el("div", { class: "card" },
-      el("div", { class: "row" }, stateDot(o ? o.state : "offline"), el("h2", {}, sp.name), el("span", { class: "chip" }, o ? o.state : "offline"),
-        el("span", { class: "muted" }, `mic: ${devName[sp.mic] || "none"} · output: ${devName[sp.output] || "none"}`),
-        o && o.aec ? el("span", { class: "chip", title: "client echo cancellation" }, "AEC") : ""),
+    const card = el("details", { class: "card" },
+      el("summary", {}, stateDot(o ? o.state : "offline"), sp.name, " ",
+        el("span", { class: "chip" }, o ? o.state : "offline")),
+      el("p", { class: "muted" }, `Mic: ${devName[sp.mic] || "none"} · Output: ${devName[sp.output] || "none"}`, o?.aec ? " · AEC" : ""),
       f, el("div", { class: "row" }, chk("enabled", sp.enabled, "Enabled"), chk("visible_to_agents", sp.visible_to_agents, "Agents may use it (announce / calls)")),
       o && o.mic_level !== null ? el("div", { class: "row muted" }, `mic ${o.mic_level} dBFS`, o.last_text ? ` · heard: "${o.last_text}"` : "") : "",
       el("div", { class: "row" },
@@ -429,18 +503,19 @@ async function speakers(main) {
     await act(() => api("POST", "/api/casts", formData(castForm)), "Added"); route();
   });
 
-  main.replaceChildren(el("h1", {}, "Speakers"),
+  settingsTabs(main, "Speakers", [
+    ["Speakers",
     el("div", { class: "card" }, el("div", { class: "row" }, el("h2", {}, "Speakers"), el("span", { class: "spacer" }),
         el("button", { class: "primary", onclick: newSpeaker }, "New speaker")),
       el("p", { class: "hint" }, "A speaker is what you and the agents talk to. Each one takes its microphone from a device and its output from the same or another device, e.g. a laptop's microphone with a Cast speaker's loudspeaker. A microphone feeds one speaker.")),
-    ...cards,
-    el("div", { class: "card" }, el("h2", {}, "Devices"),
+    ...cards],
+    ["Devices", el("div", { class: "card" }, el("h2", {}, "Devices"),
       el("p", { class: "hint" }, "A device is a small client on a Linux or macOS machine, or a phone with the telerouter app (it adds itself when you sign in there): it streams its microphone here and plays what telerouter sends. Wake words, speech recognition and the agent all run on this server (phones hear “Hey Jarvis” themselves)."),
-      devTable, el("h3", {}, "Add a device"), addForm),
-    el("div", { class: "card" }, el("div", { class: "row" }, el("h2", {}, "Google Cast speakers"), el("span", { class: "spacer" }),
+      devTable, el("h3", {}, "Add a device"), addForm)],
+    ["Google Cast", el("div", { class: "card" }, el("div", { class: "row" }, el("h2", {}, "Google Cast speakers"), el("span", { class: "spacer" }),
         el("button", { onclick: findCasts }, "Find on the network")),
       el("p", { class: "hint" }, "Chromecast built-in speakers (Google Nest, Mi Smart Speaker…) as outputs. They have no microphone telerouter can use, so pair one with a device's microphone in a speaker. Answers start in about 0.2 s; the first one after a few idle minutes takes ~1.5 s longer, and taking over the speaker stops whatever else it was casting. Cast speakers fetch the audio over plain HTTP on port " + (castD.port || 8480) + " (single-use links only they may fetch)."),
-      castTable, el("h3", {}, "Add by address"), castForm));
+      castTable, el("h3", {}, "Add by address"), castForm)]]);
 }
 
 // ---------------------------------------------------------------------------------------------- screens
@@ -636,9 +711,9 @@ async function screensPage(main, rest) {
       field("Pictures per second", num("fps", p.fps, { min: 0.2, max: 10, step: 0.1 })),
       field("Fit", sel("fit", p.fit, [["contain", "whole picture"], ["cover", "fill, crop the edges"], ["fill", "stretch"]]))]
       : p.kind === "calendar" ? [
-      field("Calendar server", sel("mcp_server", p.mcp_server, [["", d.calendars.length ? "pick the server…" : "none yet: add Calendula under MCP access → External MCP servers"],
+      field("Calendar server", sel("mcp_server", p.mcp_server, [["", d.calendars.length ? "pick the server…" : "none yet: add Calendula under Integrations → External MCP servers"],
         ...d.calendars.map(m => [m.id, m.name + (m.status === "connected" ? "" : ` (${m.status})`)])]),
-        "Your Calendula, connected under MCP access → External MCP servers (its MCP address and a read-only token are enough). telerouter reads the agenda every 5 minutes and when you save; the screen never gets the token."),
+        "Your Calendula, connected under Integrations → External MCP servers (its MCP address and a read-only token are enough). telerouter reads the agenda every 5 minutes and when you save; the screen never gets the token."),
       field("Layout", sel("view", p.view || "agenda", [["month", "Month (like Calendula's month view)"], ["agenda", "Agenda (list of the next days)"]])),
       ...(p.view === "month" ? [] : [
         field("Days to show", num("days", p.days, { min: 1, max: 31 }), "Today and the days after it. Empty days after today are left out.")]),
@@ -746,7 +821,7 @@ async function agents(main) {
         el("td", {}, el("button", { class: "small", onclick: () => machineForm(m, mdata) }, "Edit")));
     })) : el("p", { class: "hint" }, "No machine yet."));
   main.replaceChildren(el("h1", {}, "Agents & machines"),
-    el("div", { class: "card" }, el("h2", {}, "How telerouter reaches an agent"),
+    el("details", { class: "card", open: !mdata.machines.length }, el("summary", {}, "SSH setup and public key"),
       el("p", { class: "hint" }, "telerouter logs in over SSH with its own key, starts the agent (Claude Code or Hermes) inside a tmux session you can attach to, types each voice request into it and reads the answer through the agent's hooks. The agent gets telerouter's MCP tools through an SSH reverse tunnel (127.0.0.1 on the agent host). Add this public key to ~/.ssh/authorized_keys of the user on each machine:"),
       copyBox(data.ssh_public_key),
       el("p", { class: "hint" }, "The host needs tmux and the agent itself installed and logged in (claude: run it once yourself; hermes: hermes setup).")),
@@ -902,7 +977,7 @@ function agentForm(a, data) {
 }
 
 // ---------------------------------------------------------------------------------------------- messages
-async function messagesPage(main) {
+async function messagesPage(main, telegram = false) {
   let last = 0, target = "default", choices = [], bots = [];
   const log = el("div", { class: "chatlog" });
   const picker = el("select", { name: "target", "aria-label": "Talk to" });
@@ -936,7 +1011,8 @@ async function messagesPage(main) {
   const reload = async () => {
     const d = await api("GET", "/api/messaging");
     bots = d.bots; choices = d.choices; target = d.target;
-    fill(); drawBots();
+    if (telegram) drawBots();
+    else fill();
     return d;
   };
   const botCard = b => el("div", { class: "card" },
@@ -967,19 +1043,25 @@ async function messagesPage(main) {
     return f;
   };
 
+  if (telegram) {
+    main.replaceChildren(
+      el("h2", {}, "Telegram bots"),
+      el("p", { class: "hint" }, "Create a bot with @BotFather, add its token here, then pair your own chat with the one-time code. Writing to the bot reaches your default assistant; /session lists tmux sessions and switches to one."),
+      botsBox, el("div", { class: "card" }, el("h3", {}, "Add a bot"), addForm()));
+    await reload();
+    return;
+  }
   main.replaceChildren(el("h1", {}, "Messages"),
     el("div", { class: "card" },
       el("div", { class: "row" }, el("span", {}, "Talking to"), picker),
       log,
       el("div", { class: "composer" }, box, el("button", { class: "primary", onclick: () => send().catch(() => {}) }, "Send")),
       el("p", { class: "hint" }, "Everything said in your Telegram chats shows up here too. Each answer ends with the tmux session it came from.")),
-    el("h2", {}, "Telegram bots"),
-    el("p", { class: "hint" }, "Create a bot with @BotFather, add its token here, then pair your own chat with the one-time code. Writing to the bot reaches your default assistant; /session lists tmux sessions and switches to one."),
-    botsBox, el("div", { class: "card" }, el("h3", {}, "Add a bot"), addForm()));
+    el("a", { href: "#/integrations/telegram" }, "Manage Telegram bots"));
   const d = await reload();
   add(d.messages);
   log.scrollTop = log.scrollHeight;
-  poll(async () => {
+  poll(main, async () => {
     const r = await api("GET", "/api/messages?after=" + last);
     add(r.messages);
     if (r.target !== target) { target = r.target; fill(); }
@@ -1066,7 +1148,7 @@ async function memoryMessages(box) {
       el("div", { class: "composer" }, text, el("button", { class: "primary", onclick: () => send().catch(() => {}) }, "Send"))));
   await load();
   log.scrollTop = log.scrollHeight;
-  poll(load, 4000);
+  poll(box, load, 4000);
 }
 
 async function memoryNotes(box, path) {
@@ -1359,7 +1441,7 @@ async function tasksPage(main) {
         field("Calls about a run", sel("calls", t.calls, [["agent", "The agent's own rules decide"], ["task", "Only if the task asks for it"]]),
           "With its own rules, an agent that is told to call you when a scheduled check is done (e.g. in your CLAUDE.md) phones you after every run."),
         field("Telegram messages about a run", sel("messages", t.messages, [["agent", "The agent's own rules decide"], ["task", "Only if the task asks for it"], ["always", "Always send the result"]]),
-          "Messages go to your paired Telegram chats (Messages page). The agent sends them with send_message, which a session on a machine has only if its MCP token has the messaging scope. \"Always\" needs no token: telerouter sends the run's summary, or why it failed, itself.")),
+          "Messages go to your paired Telegram chats (Integrations → Telegram). The agent sends them with send_message, which a session on a machine has only if its MCP token has the messaging scope. \"Always\" needs no token: telerouter sends the run's summary, or why it failed, itself.")),
       el("div", { class: "row" }, chk("enabled", t.enabled, "On")));
     target.addEventListener("change", sync); kind.addEventListener("change", sync);
     $("[name=machine_id]", sessBox).addEventListener("change", sync);
@@ -1379,7 +1461,7 @@ async function tasksPage(main) {
       el("div", { class: "row" }, el("button", { class: "primary", onclick: () => taskForm(null) }, "New task"))),
     list);
   await load();
-  poll(async () => { if (!list.querySelector("details[open]")) await load(); }, 10000);
+  poll(main, async () => { if (!list.querySelector("details[open]")) await load(); }, 10000);
 }
 
 // ---------------------------------------------------------------------------------------------- connections
@@ -1494,8 +1576,38 @@ function callDialog(c, spCfg) {
 }
 
 // ---------------------------------------------------------------------------------------------- integrations
-async function integrations(main) {
-  const [pbx, integ, st, settings] = await Promise.all([api("GET", "/api/pbx"), api("GET", "/api/integrations"), api("GET", "/api/status"), api("GET", "/api/settings")]);
+const SERVICES = [
+  ["pbx", "PBX", "Register a SIP extension for phone calls.", "calls"],
+  ["sip", "WhatsApp & cameras", "Connect wa2sip and cam2sip bridges.", "voice"],
+  ["telegram", "Telegram", "Pair chats and manage messaging bots.", "telegram"],
+  ["gmail", "Gmail", "Connect mailboxes and configure Google sign-in.", "gmail"],
+  ["classroom", "Google Classroom", "Link classes, assignments and drafts.", "screens"],
+  ["external", "External MCP servers", "Share tools from Calendula and other servers.", "integrations"],
+];
+async function integrations(main, [key]) {
+  const service = SERVICES.find(([id]) => id === key);
+  const title = el("h1", {}, "Integrations");
+  if (!service) {
+    main.replaceChildren(title, el("p", { class: "intro" }, "Connect services here. Manage agent permissions in ", el("a", { href: "#/mcp" }, "MCP access"), "."),
+      el("div", { class: "catalog" }, SERVICES.map(([id, label, description, symbol]) =>
+        el("a", { class: "card", href: "#/integrations/" + id },
+          el("div", { class: "row" }, icon(symbol), el("span", { class: "spacer" }), icon("arrow")),
+          el("h2", {}, label), el("span", { class: "muted" }, description)))));
+    return;
+  }
+  const body = el("div");
+  main.replaceChildren(title, el("div", { class: "crumb" }, el("a", { href: "#/integrations" }, "All integrations"), " / ", service[1]), body);
+  if (key === "telegram") return messagesPage(body, true);
+  if (key === "external") body.append(externalCard(await api("GET", "/api/external-mcp")));
+  else if (key === "gmail") body.append(gmailCard(await api("GET", "/api/gmail")));
+  else if (key === "classroom") body.append(classroomCard(await api("GET", "/api/classroom")));
+  else return sipSettings(body, key);
+}
+
+async function sipSettings(main, key) {
+
+  if (key === "sip") return sipBridges(main);
+  const [pbx, st, settings] = await Promise.all([api("GET", "/api/pbx"), api("GET", "/api/status"), api("GET", "/api/settings")]);
   const pf = el("div", { class: "form2" },
     field("PBX host", inp("host", pbx.host, { placeholder: "192.168.1.10" })), field("SIP port (UDP)", num("port", pbx.port)),
     field("Extension", inp("username", pbx.username)), field("Password", pwd("password", pbx.password_set ? "(unchanged)" : "")),
@@ -1509,6 +1621,11 @@ async function integrations(main) {
       const d = formData(pbxCard); await act(() => api("PUT", "/api/pbx", d), "Saved"); setTimeout(route, 1500);
     } }, "Save"), el("button", { onclick: () => act(() => api("POST", "/api/pbx/register"), "Registering…") }, "Register now")));
 
+  main.replaceChildren(pbxCard);
+}
+
+async function sipBridges(main) {
+  const integ = await api("GET", "/api/integrations");
   const list = el("div", {}, integ.integrations.map(i => el("div", { class: "card" },
     el("div", { class: "row" }, stateDot(i.last_error ? "error" : i.last_sync ? "ready" : "connecting"), el("h2", {}, i.name || i.kind), el("span", { class: "chip" }, i.kind),
       el("span", { class: "muted mono" }, i.url), el("span", { class: "spacer" }), el("span", { class: "muted" }, `synced ${ago(i.last_sync)}`)),
@@ -1524,7 +1641,7 @@ async function integrations(main) {
     const i = integ.integrations.filter(x => x.kind === "wa2sip")[n];
     await act(() => api("PUT", `/api/integrations/${i.id}`, { inbound: cb.checked }), "Saved");
   }));
-  main.replaceChildren(el("h1", {}, "Integrations"), pbxCard,
+  main.replaceChildren(
     el("div", { class: "card" }, el("h2", {}, "wa2sip and cam2sip"),
       el("p", { class: "hint" }, "Link your wa2sip (WhatsApp calls) and cam2sip (camera intercom) instances. In their web UI open Settings → Integrations, create a telerouter token and paste it here. telerouter then lists their WhatsApp contacts and cameras, calls them directly over SIP (no PBX needed), and wa2sip can ring telerouter for incoming WhatsApp calls."),
       el("button", { class: "primary", onclick: () => integrationForm(null) }, "Add wa2sip / cam2sip")), list);
@@ -1665,18 +1782,19 @@ async function voice(main) {
     el("div", { class: "row" }, el("button", { class: "primary", onclick: async () => {
       await act(() => api("PUT", "/api/settings", { voice: { wake_order: order.map(x => x.id) } }), "Saved");
     } }, "Save order")));
-  main.replaceChildren(el("h1", {}, "Voice & calls"),
-    el("div", { class: "card" }, el("h2", {}, "Voice"), el("div", { class: "row" }, ["stt", "tts", "wake"].map(k => el("span", {}, stateDot(sp.health[k] ? "ready" : "down"), { stt: "Whisper", tts: "Piper", wake: "openWakeWord" }[k]))), vf),
-    whoCard,
-    el("div", { class: "card" }, el("h2", {}, "Quiet hours"),
+  settingsTabs(main, "Voice & calls", [
+    ["Voice",
+    el("div", { class: "card" }, el("h2", {}, "Voice"), el("div", { class: "row" }, ["stt", "tts", "wake"].map(k => el("span", {}, stateDot(sp.health[k] ? "ready" : "down"), { stt: "Whisper", tts: "Piper", wake: "openWakeWord" }[k]))), vf)],
+    ["Who answers", whoCard],
+    ["Quiet hours", el("div", { class: "card" }, el("h2", {}, "Quiet hours"),
       el("p", { class: "hint" }, "During quiet hours speakers still answer quick requests (lights, mail, questions), but an answer that takes longer is not spoken: the agent keeps working silently. Calls are blocked: incoming calls are rejected and agents can't call you or talk through a speaker on their own, unless a desk sensor says you're at your desk. Calls you ask for yourself still work."),
-      qf),
-    el("div", { class: "card" }, el("h2", {}, "Calls"), el("p", { class: "hint" }, "Who may reach your agent by phone: set it per contact on the Contacts page. Caller IDs can be spoofed on some networks, so use a PIN if the PBX is reachable from outside."), cf));
+      qf)],
+    ["Calls", el("div", { class: "card" }, el("h2", {}, "Calls"), el("p", { class: "hint" }, "Who may reach your agent by phone: set it per contact on the Connections page. Caller IDs can be spoofed on some networks, so use a PIN if the PBX is reachable from outside."), cf)]]);
 }
 
 // ---------------------------------------------------------------------------------------------- MCP
 async function mcp(main) {
-  const [data, contactsD, spD, extD, gd, cd] = await Promise.all([api("GET", "/api/mcp-tokens"), api("GET", "/api/contacts"), api("GET", "/api/speakers"), api("GET", "/api/external-mcp"), api("GET", "/api/gmail"), api("GET", "/api/classroom")]);
+  const [data, contactsD, spD, gd, cd] = await Promise.all([api("GET", "/api/mcp-tokens"), api("GET", "/api/contacts"), api("GET", "/api/speakers"), api("GET", "/api/gmail"), api("GET", "/api/classroom")]);
   const SC = [["contacts", "list contacts"], ["calls", "make calls"], ["speak", "talk on speakers"], ["clients", "list speakers"], ["messaging", "send text messages"], ["memory", "shared memory (notes + agent messages)"], ["sessions", "start agent sessions (Sessions API /v1, for apps like ADM)"]];
   // The same fields for a new token and for editing one (t = the token, or null for a new one).
   const tokenFields = t => {
@@ -1728,9 +1846,7 @@ async function mcp(main) {
   main.replaceChildren(el("h1", {}, "MCP access"),
     el("div", { class: "card" }, el("h2", {}, "telerouter as an MCP server"),
       el("p", { class: "hint" }, `Any agent can use telerouter's tools (contacts, calls, speakers) at ${data.url} with a token. Agents that telerouter runs itself get their own token automatically.`)),
-    externalCard(extD),
-    gmailCard(gd),
-    classroomCard(cd),
+    el("p", { class: "intro" }, "Manage Gmail, Classroom and external MCP servers in ", el("a", { href: "#/integrations" }, "Integrations"), "."),
     el("div", { class: "card" }, el("h2", {}, "Tokens"), el("div", { class: "table-wrap" },
       el("table", {}, el("tr", {}, ["Name", "Scopes", "Contacts", "Speakers", "Gmail", "Classroom", "Last used", ""].map(t => el("th", {}, t))),
         data.tokens.map(t => el("tr", {}, el("td", {}, t.name, t.agent_id ? el("span", { class: "chip" }, "agent") : ""), el("td", {}, t.scopes.join(", ")),
@@ -1741,7 +1857,7 @@ async function mcp(main) {
           el("td", {}, el("div", { class: "row" },
             el("button", { class: "small", onclick: () => editToken(t) }, "Edit"),
             t.agent_id ? null : el("button", { class: "small danger", onclick: async () => { if (confirm(`Revoke ${t.name}?`)) { await act(() => api("DELETE", `/api/mcp-tokens/${t.id}`), "Revoked"); route(); } } }, "Revoke")))))))),
-    el("div", { class: "card" }, el("h2", {}, "New token"), f));
+    el("details", { class: "card" }, el("summary", {}, "New token"), f));
 }
 
 // External MCP servers: telerouter connects to them and passes their tools on to its tokens ("<name>__<tool>").
@@ -2025,7 +2141,7 @@ function classroomCard(cd) {
     el("details", {}, el("summary", {}, "Or connect with Google sign-in (needs your own Google Cloud OAuth client)"),
       cd.client_ready
         ? el("div", { class: "row gmail-connect" }, el("button", { class: "primary", onclick: () => connect("") }, "Connect with Google sign-in"))
-        : el("p", { class: "hint" }, "Set up your Google OAuth client first (Gmail card above → \"Or connect with Google sign-in\"), then come back here."),
+        : el("p", { class: "hint" }, "Set up your Google OAuth client first (Integrations → Gmail → \"Or connect with Google sign-in\"), then come back here."),
       el("ol", { class: "hint steps" },
         el("li", {}, "In the same Google Cloud project as the OAuth client, enable the Google Classroom API (APIs & Services → Library)."),
         el("li", {}, "OAuth consent screen → Data access: the Classroom scopes are added automatically when you sign in; Google shows an \"unverified app\" warning for your own app: continue."),
@@ -2214,11 +2330,11 @@ async function tmuxPage(main, rest) {
           el("th", { class: i >= 2 && i <= 3 ? "hide-sm" : "" }, t)))),
         el("tbody", {}, m.sessions.map(s => row(m, s)))))
         : el("p", { class: "hint" }, m.state === "ready" ? "No tmux session on this machine." : "Waiting for the machine…")))
-      : el("div", { class: "card" }, el("p", { class: "hint" }, "No machine yet. ",
-        el("a", { href: "#/agents" }, "Add the host telerouter reaches over SSH")))));
+      : [el("div", { class: "card" }, el("p", { class: "hint" }, "No machine yet. ",
+        el("a", { href: "#/agents" }, "Add the host telerouter reaches over SSH")))]));
   }
   await load();
-  poll(load, 5000);
+  poll(main, load, 5000);
 }
 
 async function tmuxTerminal(main, mid, name) {
@@ -2290,7 +2406,7 @@ async function tmuxTerminal(main, mid, name) {
   }).catch(() => {});
   await tick(true);
   input.focus();
-  poll(() => tick(false), 1000);
+  poll(main, () => tick(false), 1000);
 }
 
 // ---------------------------------------------------------------------------------------------- history / logs / account
@@ -2318,7 +2434,7 @@ async function logs(main) {
     if (atEnd) box.scrollTop = box.scrollHeight;
   }
   await more();
-  poll(more, 2000);
+  poll(main, more, 2000);
 }
 
 async function account(main) {
