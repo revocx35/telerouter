@@ -32,7 +32,7 @@ from ..models import MODEL_RE, Machine
 from .. import tmux as tmuxmod
 from . import ssh
 from .drivers import claude_dialog_keys, claude_reset_keys, hermes_context_size, hermes_reset_keys
-from .runtime import AgentError, _paths, _short, context_size, turn_end_without_stop
+from .runtime import AgentError, TurnWatch, _paths, _short, context_size
 
 if TYPE_CHECKING:
     from ..engine import Engine
@@ -126,6 +126,32 @@ for line in sys.stdin:
     print(json.dumps({"reply": str(extra.get("assistant_response") or "")}))
     break
 '''
+
+
+# Lines longer than this are base64 images or huge tool results: nothing a turn's end is read from. They are
+# sent as empty lines so the line count stays right; one poll sends at most ~4 MB of whole lines.
+TRANSCRIPT_LINE_MAX = 512 * 1024
+TRANSCRIPT_POLL_MAX = 4_000_000
+
+
+def transcript_lines_cmd(path: str, start: int) -> str:
+    """Shell command: the transcript's lines after the first `start` ones (whole lines only)."""
+    prog = (f"length($0) > {TRANSCRIPT_LINE_MAX} {{ print \"\"; next }} "
+            f"{{ print; n += length($0) + 1; if (n > {TRANSCRIPT_POLL_MAX}) exit }}")
+    return f"tail -n +{int(start) + 1} {ssh.q(path)} 2>/dev/null | awk {ssh.q(prog)}"
+
+
+def new_transcript_lines(out: str) -> list[str]:
+    """The complete lines of one poll; a last line Claude Code is still writing is left for the next."""
+    lines = out.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if lines and lines[-1].strip():
+        try:
+            json.loads(lines[-1])
+        except ValueError:
+            lines.pop()
+    return lines
 
 
 class MachineRuntime:
@@ -666,29 +692,33 @@ class MachineRuntime:
         await self._answer_dialog(session)
         await self._type(session, prompt)
         retyped = False
+        watch = TurnWatch(nonce)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             await asyncio.sleep(2)
-            out = await self._poll(f"tail -n +{start + 1} {ssh.q(path)} 2>/dev/null | head -c 4000000")
+            out = await self._poll(transcript_lines_cmd(path, start))
             if out is None:
                 continue                              # saw nothing: not a sign the prompt was lost
-            reply = turn_end_without_stop(out, nonce)
-            if reply is not None:
-                return reply or "Done."
-            if f"#{nonce}" not in out and not retyped and time.monotonic() > deadline - timeout + 15:
+            lines = new_transcript_lines(out)
+            for ln in lines:
+                watch.feed(ln)
+            start += len(lines)
+            if watch.reply is not None:
+                return watch.reply or "Done."
+            if not watch.seen and not retyped and time.monotonic() > deadline - timeout + 15:
                 # not accepted yet: a dialog Claude Code opened on its own may have taken the keys
                 if await self._answer_dialog(session):
                     retyped = True
                     await self._type(session, prompt)
                     continue
-            if f"#{nonce}" not in out and time.monotonic() > deadline - timeout + 30:
+            if not watch.seen and time.monotonic() > deadline - timeout + 30:
                 # never accepted (e.g. the session was cleared and the file changed): look again once
                 try:
                     newer = await self.claude_transcript(session)
                 except (asyncio.TimeoutError, asyncssh.Error, OSError, AgentError):
                     continue                          # the host froze between two polls: look next time
                 if newer and newer != path:
-                    path, start = newer, 0
+                    path, start, watch = newer, 0, TurnWatch(nonce)
         raise AgentError(f"the {session} session is still working; I stopped waiting")
 
     async def _ask_hermes(self, session: str, prompt: str, nonce: str, timeout: float, path: str) -> str:

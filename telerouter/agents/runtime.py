@@ -649,28 +649,51 @@ def context_size(transcript_tail: str) -> int | None:
     return None
 
 
-def turn_end_without_stop(transcript_tail: str, nonce: str) -> str | None:
-    """If the turn that started with our prompt (nonce) has ended in the transcript, the assistant text it
-    produced (maybe ""); None while it is still running."""
-    seen, text, ended = False, "", False
-    for line in transcript_tail.splitlines():
+class TurnWatch:
+    """Follows a Claude Code transcript line by line for the turn that started with our prompt (nonce).
+
+    Fed only the new lines on each poll, so a transcript of any size is read once: a run that reads page
+    images writes megabytes of base64 into it, and re-reading everything since the prompt with a byte cap
+    never reached the turn's end (2026-12-20: a 10 MB Homework run looked "still working" forever)."""
+
+    def __init__(self, nonce: str):
+        self.nonce, self.seen, self.text, self.ended, self.done = nonce, False, "", False, False
+
+    def feed(self, line: str) -> None:
+        if self.done:
+            return
         try:
             e = json.loads(line)
         except ValueError:
-            continue
+            return
+        if not isinstance(e, dict):
+            return
         m = e.get("message") or {}
         if e.get("type") == "user" and isinstance(m.get("content"), str):
-            if f"#{nonce}" in m["content"]:
-                seen, text, ended = True, "", False
-            elif seen:
-                return None if not ended else text        # a newer prompt: ours ended before it
-            continue
-        if not seen:
-            continue
+            if f"#{self.nonce}" in m["content"]:
+                self.seen, self.text, self.ended = True, "", False
+            elif self.seen:
+                self.done = True                      # a newer prompt: ours ended before it (or never will)
+            return
+        if not self.seen:
+            return
         if e.get("type") == "assistant":
             for b in m.get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
-                    text = b["text"]
+                    self.text = b["text"]
         elif e.get("type") == "system" and e.get("subtype") == "turn_duration":
-            ended = True
-    return text if seen and ended else None
+            self.ended = True
+
+    @property
+    def reply(self) -> str | None:
+        """The assistant text the turn produced (maybe ""), or None while it is still running."""
+        return self.text if self.seen and self.ended else None
+
+
+def turn_end_without_stop(transcript_tail: str, nonce: str) -> str | None:
+    """If the turn that started with our prompt (nonce) has ended in the transcript, the assistant text it
+    produced (maybe ""); None while it is still running."""
+    w = TurnWatch(nonce)
+    for line in transcript_tail.splitlines():
+        w.feed(line)
+    return w.reply

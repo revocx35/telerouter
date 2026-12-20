@@ -423,6 +423,9 @@ Talking to a session telerouter did not start (no hooks of its own there): Claud
 `~/.claude/sessions/<pid>.json` for the claude process in the pane, naming the live session id and so its
 transcript. telerouter notes the transcript's length, pastes the request (with a nonce) into the pane and
 waits for the `system`/`turn_duration` entry after it; the last assistant text of that turn is the answer.
+The transcript is followed incrementally (each poll reads only the lines after the last one seen, lines over
+512 KB such as base64 images come back blank, ≤ ~4 MB per poll, a half-written last line waits for the next poll)
+and parsed by `runtime.TurnWatch`, so a turn that writes many megabytes is still noticed when it ends.
 Hermes: its hooks are global to the host's install, so the `events.jsonl` of any telerouter Hermes agent
 there records every session's turns, including task sessions and sessions other people started.
 `post_llm_call` carries the turn's final answer next to the prompt that started it (our nonce), and the

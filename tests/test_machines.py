@@ -70,14 +70,14 @@ async def test_claude_session_reply_from_transcript():
         if "set-buffer" in cmd:
             nonce_box["n"] = cmd.split("#", 1)[1][:6]
             return ""
-        if cmd.startswith("tail -n +121"):
+        if cmd.startswith("tail -n +"):                    # a growing file: only the lines after `start`
             calls["tail"] += 1
             n = nonce_box["n"]
             lines = [json.dumps({"type": "user", "message": {"content": f"[telerouter #{n} · Kitchen] how is it going"}}),
                      json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Tests pass."}]}})]
             if calls["tail"] > 1:
                 lines.append(json.dumps({"type": "system", "subtype": "turn_duration"}))
-            return "\n".join(lines)
+            return "".join(ln + "\n" for ln in lines[int(cmd.split()[2][1:]) - 121:])
         return ""
     rt._sh = fake_sh
     import asyncio
@@ -419,3 +419,61 @@ def test_teach_auto_mode_offer_is_dismissed():
     from telerouter.agents.drivers import claude_dialog_keys
     assert claude_dialog_keys(TEACH) == ["Escape"]
     assert claude_dialog_keys("❯ fix the tests\n") is None
+
+
+async def test_turn_end_found_in_a_transcript_of_many_megabytes(tmp_path):
+    """2026-12-20: a Homework run read page images; its transcript grew to 10 MB of base64 and the turn's end
+    sat past the 4 MB that one poll read, so the run looked "still working" until someone looked at it.
+    Runs the real tail | awk command on a file that grows while the run is watched."""
+    import asyncio
+    import subprocess
+    rt = MachineRuntime(_Eng(), Machine(name="lxc", host="h", username="u"))
+    rt.state = "ready"
+    f = tmp_path / "26e646fc-fdd6-4f2f-ab9d-ff9e40dbc292.jsonl"
+    f.write_text("".join(json.dumps({"type": "user", "message": {"content": f"old {i}"}}) + "\n" for i in range(120)))
+    box = {"polls": 0}
+    big = json.dumps({"type": "user", "message": {"content": [{"type": "image", "data": "A" * 1_400_000}]}})
+    mid = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "B" * 300_000}]}})
+
+    async def fake_sh(cmd, input=None, timeout=30):
+        if "sessions/$c.json" in cmd:
+            return json.dumps({"sessionId": "26e646fc-fdd6-4f2f-ab9d-ff9e40dbc292"})
+        if cmd.startswith("ls -t"):
+            return str(f) + "\n"
+        if cmd.startswith("wc -l"):
+            return "120\n"
+        if "set-buffer" in cmd:
+            n = cmd.split("#", 1)[1][:6]
+            with f.open("a") as o:
+                o.write(json.dumps({"type": "user", "message": {"content": f"[telerouter #{n} · task] homework"}}) + "\n")
+                o.write((big + "\n") * 4 + (mid + "\n") * 20)    # ~11.6 MB, more than one poll reads
+            return ""
+        if cmd.startswith("tail -n +"):
+            box["polls"] += 1
+            out = subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout
+            text = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Three PDFs sent."}]}})
+            if box["polls"] == 1:                          # Claude Code is in the middle of writing a line
+                with f.open("a") as o:
+                    o.write(text[:30])
+            elif box["polls"] == 2:                        # the line is finished, then the turn ends
+                with f.open("a") as o:
+                    o.write(text[30:] + "\n" + json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
+            return out
+        return ""
+    rt._sh = fake_sh
+    orig, fast = _fast_sleep()
+    asyncio.sleep = fast
+    try:
+        reply = await rt.ask("homework", "homework", "", header='scheduled task "Homework"', timeout=3600)
+    finally:
+        asyncio.sleep = orig
+    assert reply == "Three PDFs sent."
+    assert box["polls"] <= 4                               # each poll reads only what is new
+
+
+def test_transcript_poll_keeps_whole_lines_only():
+    from telerouter.agents.machine import new_transcript_lines
+    done = json.dumps({"type": "system", "subtype": "turn_duration"})
+    assert new_transcript_lines(f"{done}\n\n{done}\n") == [done, "", done]       # blanked huge lines still count
+    assert new_transcript_lines(f"{done}\n{done[:20]}\n") == [done]               # still being written
+    assert new_transcript_lines("") == []

@@ -192,6 +192,10 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   "Teach auto mode about your environment?" on its own in an idle task session; the run's prompt was typed into
   it and never reached Claude. `claude_dialog_keys` dismisses it with Escape, `_ask_claude` answers known
   dialogs before typing and, if the prompt is not in the transcript after 15 s, once more and retypes it.
+- **A finished run looked "still working" forever (0.38.2)**: a Claude Code transcript can grow by megabytes in one turn
+  (images read as base64). Never re-read "everything since the prompt" with a byte cap: `_ask_claude` follows the
+  transcript incrementally (line offset + `TurnWatch`). When a run seems stuck, check the transcript for `turn_duration`
+  before blaming the dialog on screen.
 - **Scheduled runs failed every 4 hours at about :12 local time (0.14.1)**: the owner's Proxmox backup job (every 4 h, all
   guests) cannot snapshot `dir`-storage containers, so it falls back to **suspend mode** and freezes each CT for its
   final sync (the agent host's LXC for 76 s on 2026-11-04, about 12 min into the job). The SSH keepalive (20 s x 3) dropped every
@@ -451,11 +455,21 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.38.1, 2026-12-20)
+## Status (v0.38.2, 2026-12-20)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.38.2 (2026-12-20, owner: "a scheduled task got stuck on the 'teach auto mode' prompt"): a Homework run on a
+Claude Code machine never finished in telerouter although Claude ended its turn. Its transcript was 10 MB (page images
+as base64) and `_ask_claude` re-read everything after the prompt with `head -c 4000000` on every poll, so the
+`turn_duration` entry (at 9.8 MB) was never seen; the "Teach auto mode" offer on screen was only a bystander (Claude
+Code shows it after 5 auto-mode denials, once the turn ends). Now `_ask_claude` reads only the new lines on each poll
+(`transcript_lines_cmd`: `tail -n +N | awk`, lines over 512 KB sent as empty lines so the count stays right, at most
+~4 MB of whole lines per poll; `new_transcript_lines` keeps a half-written last line for the next poll) and feeds them to
+the stateful `runtime.TurnWatch`. Tests: `test_turn_end_found_in_a_transcript_of_many_megabytes` (real tail|awk on an
+11 MB file), `test_transcript_poll_keeps_whole_lines_only`.
 
 0.38.1 (2026-12-20, owner: "raise the telerouter MCP limit"): `mcp.MAX_BODY` 256 KiB -> 32 MiB so an agent can pass a
 whole homework PDF (Rubikon `submit_homework`/`revise_homework` `pdf_base64`, up to 20 MB) through the gateway; a
