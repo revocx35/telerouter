@@ -109,7 +109,7 @@ Never call anyone the person didn't ask you to call.
   with approval=<id>. Their yes must come in a new message after the question, never assume it.
 """
         if agent.native or agent.kind == "codex":
-            text += "- Native sessions support reset_context only with clear, on explicit request.\n"
+            text += "- On explicit request use reset_context with compact to keep a summary, or clear for a fresh conversation.\n"
         else:
             text += """- Your context size is shown in request headers ("context 112k tokens"); context_status tells it too.
   reset_context empties your conversation right after your current reply, like /compact or /clear.

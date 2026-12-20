@@ -183,3 +183,31 @@ def test_a_removed_task_shows_as_missing(settings):
     assert screens.task_summary(eng, "gone")["status"] == "missing"
     assert screens.font_family(Screen(client_id="x", clock={"font": "custom", "font_name": "Ubuntu"})) \
         .startswith('"Ubuntu"')
+
+
+def test_phone_and_display_share_exactly_one_decision(settings):
+    from .test_web import setup_admin
+    with _app(settings) as c:
+        h = {"X-CSRF-Token": setup_admin(c)}
+        eng = c.app.state.engine
+        display, phone = _device(c, h), _device(c, h, "Phone")
+        for device in eng.store.config.clients:
+            assert not device.agent_approvals
+            assert c.put(f"/api/clients/{device.id}", headers=h, json={"agent_approvals": True}).is_success
+        with c.websocket_connect("/ws/client", headers={"X-Telerouter-Token": display["token"]}) as screen:
+            _receive(screen, "config")
+            screen.send_json(dict(type="hello", display=True))
+            _receive(screen, "display")
+            c.portal.call(eng.events.activity, "turn", "Assistant", "Working")
+            assert _receive(screen, "activity")["text"] == "Working"
+            result = c.portal.start_task_soon(eng.events.approve, "Assistant", "Read: /tmp/example")
+            q = _receive(screen, "approval")
+            with c.websocket_connect("/ws/client", headers={"X-Telerouter-Token": phone["token"]}) as mobile:
+                _receive(mobile, "config")
+                mobile.send_json(dict(type="hello", platform="android", agent_events=True))
+                assert _receive(mobile, "activity")["id"] == "turn"
+                assert _receive(mobile, "approval")["id"] == q["id"]
+                mobile.send_json(dict(type="approval_answer", id=q["id"], token=q["token"], answer="no"))
+                assert result.result(timeout=3) is False
+                assert _receive(screen, "approval_done")["id"] == q["id"]
+                assert _receive(mobile, "approval_done")["id"] == q["id"]

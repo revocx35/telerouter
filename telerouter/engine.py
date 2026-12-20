@@ -70,6 +70,8 @@ class Engine:
         self._tasks: set[asyncio.Task] = set()
         self._sync_now = asyncio.Event()
         from .mcp import McpServer
+        from .agent_events import Events
+        self.events = Events(self)
         self.mcp = McpServer(self)
         self.gateway = Gateway(self)
         self.screen_calendars: dict = {}          # calendar sections' agendas (screens.py)

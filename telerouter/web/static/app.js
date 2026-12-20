@@ -451,7 +451,12 @@ async function speakers(main) {
       return el("tr", {}, el("td", {}, el("b", {}, d.name), el("div", { class: "muted" }, [d.platform, d.client_version ? `client ${d.client_version}` : ""].filter(Boolean).join(" · "))),
         el("td", {}, stateDot(o ? "connected" : "offline"), o ? `connected · mic ${o.mic_level} dBFS` : `last seen ${ago(d.last_seen)}`),
         el("td", {}, used.join(", ") || el("span", { class: "muted" }, "no speaker")),
-        el("td", {}, el("button", { class: "small danger", onclick: async () => { if (confirm(`Remove the device ${d.name}? Its token stops working.`)) { await act(() => api("DELETE", `/api/clients/${d.id}`), "Removed"); route(); } } }, "Remove")));
+        el("td", {}, el("button", { class: "small", onclick: async () => {
+          if (!d.agent_approvals && !confirm("Trust this device to see live activity and approve agent actions? Anyone with access to its screen could approve requests.")) return;
+          await act(() => api("PUT", `/api/clients/${d.id}`, {agent_approvals: !d.agent_approvals}), "Saved");
+          route();
+        } }, d.agent_approvals ? "Disable approvals" : "Allow approvals"),
+        el("button", { class: "small danger", onclick: async () => { if (confirm(`Remove the device ${d.name}? Its token stops working.`)) { await act(() => api("DELETE", `/api/clients/${d.id}`), "Removed"); route(); } } }, "Remove")));
     })) : el("p", { class: "hint" }, "No device yet.");
   const addForm = el("form", { class: "row" }, inp("name", "", { placeholder: "Device name, e.g. Kitchen", required: true }), inp("room", "", { placeholder: "Room (optional)" }),
     el("button", { class: "primary", type: "submit" }, "Add device"));
@@ -850,6 +855,8 @@ async function agents(main) {
         el("button", { disabled: !rt, onclick: () => act(() => api("POST", `/api/agents/${a.id}/restart`), "Restarting the session…") }, "Start / restart session"),
         el("button", { disabled: !rt, onclick: () => act(() => api("POST", `/api/agents/${a.id}/stop`), "Stopped") }, "Stop session"),
         el("button", { disabled: !rt, onclick: () => { if (confirm(`Start a fresh conversation? The old one stays in ${kindName(a.kind)}'s history.`)) act(() => api("POST", `/api/agents/${a.id}/new-conversation`), "New conversation"); } }, "New conversation"),
+        (a.native || a.kind === "codex") ? el("button", { disabled: !rt || rt.busy, onclick: () =>
+          act(() => api("POST", `/api/agents/${a.id}/compact`), "Summary saved for the next conversation") }, "Compact context") : null,
         rt?.attach ? el("button", { disabled: !rt, onclick: async () => { screen.hidden = false; screen.textContent = (await act(() => api("GET", `/api/agents/${a.id}/screen`))).screen || "(empty)"; } }, "Show terminal") : null,
         rt?.attach ? el("a", { class: "button small", href: `#/tmux/${encodeURIComponent(a.machine_id)}/${encodeURIComponent(a.tmux_session || "telerouter-" + a.id)}` }, "Open in tmux") : null,
         el("span", { class: "spacer" }),
@@ -949,13 +956,13 @@ function agentForm(a, data) {
       field("Working directory", inp("workdir", a.workdir)),
       field("Model", inp("model", a.model), "Leave blank for the provider default. Codex uses a read-only sandbox."),
       field("Effort (Claude Code)", sel("effort", a.effort, [["", "default"], ...EFFORTS])),
-      field("Permission mode", sel("permission_mode", a.permission_mode, PERMS), "Claude Code only. Native sessions cannot answer interactive permission prompts."),
+      field("Permission mode", sel("permission_mode", a.permission_mode, PERMS), "Claude Code only. Trust a screen or phone under Speakers → Devices to answer supported approval requests."),
       field("Hermes provider (optional)", inp("hermes_provider", a.hermes_provider)),
       chk("native", a.native || a.kind === "codex", "Native connection (required for Codex)"),
       field("Legacy tmux session name", inp("tmux_session", a.tmux_session, { placeholder: "telerouter-<id>" })),
       field("MCP tunnel port on the agent host", num("mcp_remote_port", a.mcp_remote_port)),
       field("Answer timeout (s)", num("reply_timeout", a.reply_timeout)),
-      field("Context limit (k tokens)", num("context_limit_k", a.context_limit_k ?? 200, { min: 0, max: 2000 }), "Legacy sessions only. Above it the agent is asked to compact after its reply. 200 = 200k tokens; 0 = off.")),
+      field("Context limit (k tokens)", num("context_limit_k", a.context_limit_k ?? 200, { min: 0, max: 2000 }), "Native conversations compact automatically after a reply over the limit. 200 = 200k tokens; 0 = off.")),
     field("Extra instructions for voice requests", el("textarea", { name: "extra_instructions" }, a.extra_instructions)),
     el("h3", {}, "Extra MCP servers"),
     el("p", { class: "hint" }, "Other tools the agent gets, e.g. Home Assistant (Settings → Devices & services → add \"Model Context Protocol Server\", then a long-lived access token from your HA profile). HTTPS only; the token is sent as a Bearer header and is never shown again."),
@@ -1353,11 +1360,16 @@ async function tasksPage(main) {
     const status = t.running ? "thinking" : t.enabled ? "ready" : "disabled";
     return el("div", { class: "card" },
       el("div", { class: "row" }, stateDot(status), el("h2", {}, t.name), el("span", { class: "chip" }, t.schedule_text),
-        el("span", { class: "chip" }, t.where), t.target === "task_session" && t.context_limit_k ? el("span", { class: "chip" }, `advised context ${t.context_limit_k}k`) : "",
+        el("span", { class: "chip" }, t.where), t.target === "task_session" && t.context_limit_k ? el("span", { class: "chip" }, `context limit ${t.context_limit_k}k`) : "",
         t.target !== "agent" && t.model ? el("span", { class: "chip" }, `model ${t.model}`) : "",
         t.enabled ? "" : el("span", { class: "chip warn" }, "off"), el("span", { class: "spacer" }),
         t.running ? el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/stop`), "Stop requested"); load(); } }, "Stop run")
           : el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/run`), "Started"); load(); } }, "Run now"),
+        ...(t.native_context && !t.running ? ["compact", "clear"].map(mode => el("button", { onclick: async () => {
+          if (mode === "clear" && !confirm("Start this task fresh without keeping a summary?")) return;
+          await act(() => api("POST", `/api/tasks/${t.id}/context/${mode}`), mode === "clear" ? "Context cleared" : "Summary saved");
+          await load();
+        } }, mode === "clear" ? "Clear context" : "Compact context")) : []),
         el("button", { onclick: () => taskForm(t) }, "Edit"),
         el("button", { onclick: async () => { await act(() => api("PUT", `/api/tasks/${t.id}`, { enabled: !t.enabled }), t.enabled ? "Turned off" : "Turned on"); load(); } }, t.enabled ? "Turn off" : "Turn on"),
         el("button", { class: "danger", onclick: async () => { if (confirm(`Remove the task ${t.name}? Its sessions stay available.`)) { await act(() => api("DELETE", `/api/tasks/${t.id}`), "Removed"); load(); } } }, "Remove")),
@@ -1398,7 +1410,7 @@ async function tasksPage(main) {
     const newBox = box(field("Keep the sessions of the last … runs", num("keep_sessions", t.keep_sessions, { min: 1, max: 20 }), "Each run starts a fresh session (<name>-MMDD-HHMM); older ones are closed."));
     const ownBox = box(el("div", { class: "form2" },
       field("Session name", inp("session_name", t.session_name, { placeholder: t.tmux_name || "task-<name>" }), "Started on the first run, then reused."),
-      field("Advised context (k tokens)", num("context_limit_k", t.context_limit_k, { min: 0, max: 2000 }), "300 = 300k tokens; 0 = off.")),
+      field("Context limit (k tokens)", num("context_limit_k", t.context_limit_k, { min: 0, max: 2000 }), "Native sessions compact automatically at this limit. Legacy sessions get a reminder. Set 0 to disable.")),
       el("p", { class: "hint" }, "Above the advised size, after a run the agent gets a gentle reminder that its context is high and it may clear or compact it if it isn't working on something and doesn't need it. It's only a suggestion: the agent decides, and if it keeps its context it is reminded again only after its context grew another 10%."));
     const target = sel("target", t.target, [["agent", `In ${agentName()}'s conversation`], ["new_session", "A new session for every run"], ["task_session", "Its own session, kept between runs"]]);
     const dayBoxes = DAYS.map((d, i) => chk(`day${i}`, t.days.includes(i), d));

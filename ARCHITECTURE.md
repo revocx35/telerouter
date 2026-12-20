@@ -356,8 +356,24 @@ for managed agents. Claude reads stdin and emits stream-json, Codex uses App Ser
 uses ACP. Only final answers are returned. Session IDs live in Agent.session_uuid or a private
 `sessions-<machine digest>.json` registry in the data directory. API sessions use unique internal names
 and stay out of Contacts. AgentRuntime and MachineRuntime serialize turns per conversation. Unknown
-outcomes are surfaced without retries. Native clear discards the saved id. Compact is unsupported.
+outcomes are surfaced without retries. Native clear discards the saved id and summary.
 Cancellation requests interruption, without guaranteeing that a remote tool has stopped.
+
+### Native activity, permissions and context (0.41)
+
+`agent_events.Events` broadcasts status labels to enrolled devices with the admin-controlled
+`Client.agent_approvals` flag and hello with `display` or `agent_events` true. The Android phone uses
+the latter. A turn sends activity with id, label, text and done. Approval questions use the existing
+approval/approval_answer/approval_done WebSocket messages with kind agent. Random single-use IDs and
+tokens expire in memory. The current authenticated connection and permission are checked on every tap.
+Supported Claude stdio, Codex and Hermes ACP decisions return only per-request grants or refusals.
+The independent call gate still applies.
+
+`agents.native.compact` requests a delimited summary from the same provider session. It rejects empty,
+oversize or incomplete results before rotating the ID. A summary is kept in the private registry or
+redacted `Agent.context_summary` until the next successful turn. Native agents and retained task sessions
+apply `context_limit_k` at turn end. Text size is a fallback estimate when provider usage is absent.
+Admin actions use POST /api/agents/{aid}/compact and POST /api/tasks/{tid}/context/{clear|compact}.
 
 ### Legacy terminal sessions
 
@@ -508,7 +524,7 @@ telerouter sends its summary, and after an ok or failed run the scheduler calls 
 `messaged_error` (exception class only). Tasks saved before 0.15 with `calls: "task"` load as `messages: "task"`. MCP `_source()` treats a
 scheduled run like the agent acting on its own (no requesting speaker, quiet hours apply).
 
-**Context reminder** (`task_session`, Claude Code or Hermes, `context_limit_k` > 0): after the run telerouter
+**Legacy context reminder** (`task_session`, Claude Code or Hermes, `context_limit_k` > 0): after the run telerouter
 reads the context size from the session's transcript (the usage of the last assistant message; Hermes: its
 status bar, which shows the last prompt's size when the pane is at least 76 columns wide). At or above the limit
 it sends a gentle note: the size, the advised size, that this is only a suggestion, and how to answer.

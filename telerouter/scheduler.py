@@ -338,6 +338,12 @@ class Scheduler:
         if tokens < limit:
             s["reminded"] = 0
             return
+        if session in getattr(mrt, "managed", {}):
+            await mrt.reset_context(session, "compact")
+            s["reminded"] = 0
+            run["context_note"] = "Compacted automatically. The next run will start with a summary."
+            self._save()
+            return
         if s["reminded"] and tokens < s["reminded"] + limit * REMIND_AGAIN:
             return                                    # it chose to keep it; don't nag after every run
         log.info("task %s: context %dk is above the advised %dk - reminding the agent", t.name, tokens // 1000,

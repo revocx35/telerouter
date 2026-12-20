@@ -592,3 +592,19 @@ def test_machine_models_api(c):
     assert c.get("/api/machines/nope/models").status_code == 404
     c.post("/api/logout", headers=h)
     assert c.get(f"/api/machines/{m['id']}/models").status_code == 401
+
+
+async def test_native_task_limit_compacts_without_reminder(tmp_path):
+    e = _Eng(tmp_path)
+    m = e.store.config.machines[0]
+    t = task(target="task_session", machine_id=m.id, context_limit_k=100)
+    e.store.config.tasks.append(t)
+    sch = Scheduler(e)
+    rt = e.machine_rts[m.id]
+    rt.tokens = 100000
+    rt.managed = {t.tmux_name: {}}
+    sch.run_now(t)
+    await _settle(sch)
+    run = sch.st(t.id)["runs"][-1]
+    assert run["status"] == "ok" and "Compacted" in run["context_note"]
+    assert len(rt.asked) == 1 and rt.resets == [(t.tmux_name, "compact", "")]

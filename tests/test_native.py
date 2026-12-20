@@ -125,3 +125,93 @@ async def test_deadline_stops_waiting_without_replaying():
         await s.ask(conn, "work", .05)
     proc.terminate.assert_called_once()
     proc.stdin.write.assert_called_once_with("work")
+
+
+async def test_activity_and_one_shot_approval():
+    from telerouter.agent_events import Events
+
+    def device(uid, allowed):
+        return SimpleNamespace(id=uid, client=SimpleNamespace(enabled=True, agent_approvals=allowed),
+                               display=uid == "display", agent_events=True, send_json=AsyncMock())
+
+    d, p, other = device("display", True), device("phone", True), device("untrusted", False)
+    events = Events(SimpleNamespace(clients={c.id: c for c in [d, p, other]}))
+    await events.activity("turn", "Agent", "Working")
+    await events.activity("turn", "Agent", "Working")
+    d.send_json.assert_awaited_once()
+    task = asyncio.create_task(events.approve("Agent", "Read: /tmp/note"))
+    await asyncio.sleep(0)
+    aid, (msg, deadline, future) = next(iter(events.pending.items()))
+    obj = dict(msg, answer="yes")
+    assert not events.answer(other, obj)
+    assert not events.answer(d, dict(obj, token="bad"))
+    events.pending[aid] = msg, 0, future
+    assert not events.answer(d, obj)
+    events.pending[aid] = msg, deadline, future
+    await events.replay(p)
+    assert p.send_json.call_args.args[0]["id"] == aid
+    assert events.answer(p, obj)
+    assert not events.answer(d, obj)
+    assert await task
+    assert not events.pending
+    assert d.send_json.call_args.args[0] == {"type": "approval_done", "id": aid}
+    await events.activity("turn", "Agent", "")
+    assert not events.active
+    other.send_json.assert_not_called()
+    assert not await events.approve("Agent", "password=private")
+    assert not await events.approve("Agent", "x" * 201)
+
+
+async def test_codex_and_hermes_one_time_decision():
+    events = SimpleNamespace(activity=AsyncMock(), approve=AsyncMock(return_value=True))
+    s = Session("codex", "/tmp", Mock(), sid="sid", events=events)
+    s.proc = Mock()
+    s.turn = "turn"
+    request = dict(id=3, method="item/commandExecution/requestApproval",
+                   params=dict(turnId="turn", threadId="sid", command="pwd"))
+    await s.event(request)
+    assert json.loads(s.proc.stdin.write.call_args.args[0])["result"] == {"decision": "accept"}
+    request["params"]["threadId"] = "other"
+    with pytest.raises(AgentError):
+        await s.event(request)
+    s = Session("hermes", "/tmp", Mock(), sid="sid", events=events)
+    s.proc, s.live = Mock(), True
+    await s.event(dict(id=2, method="session/request_permission",
+                       params=dict(sessionId="sid", toolCall={"rawInput": {"command": "pwd"}},
+                                   options=[dict(kind="allow_always", optionId="always"),
+                                            dict(kind="allow_once", optionId="single")])))
+    assert json.loads(s.proc.stdin.write.call_args.args[0])["result"]["outcome"]["optionId"] == "single"
+
+
+async def test_claude_host_denial():
+    events = SimpleNamespace(activity=AsyncMock(), approve=AsyncMock(return_value=False))
+    conn, proc = connection(dict(type="control_request", request_id="q",
+                                 request=dict(subtype="can_use_tool", tool_name="Bash", input={"command": "pwd"})),
+                            dict(type="result", subtype="success", session_id="sid", result="denied"))
+    assert await Session("claude", "/tmp", Mock(), events=events).ask(conn, "test", 2) == "denied"
+    assert "--permission-prompt-tool stdio" in conn.create_process.call_args.args[0]
+    assert json.loads(proc.stdin.write.call_args.args[0])["response"]["response"]["behavior"] == "deny"
+    events.approve.assert_awaited_once()
+    assert events.activity.call_args.args[-1] == ""
+
+
+async def test_native_compaction_keeps_old_id_on_failure_and_seeds_once(tmp_path):
+    engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path))
+    rt = MachineRuntime(engine, Machine(name="test", host="localhost", username="tester", native=True))
+    rt.state = "ready"
+    record = rt.managed["task"] = dict(kind="claude", path="/tmp", sid="original", model="", files="", tokens=900)
+    def response(sid, text):
+        return connection(dict(type="result", subtype="success", session_id=sid, result=text))
+    rt.conn, _ = response("original", "no summary")
+    with pytest.raises(AgentError):
+        await rt.reset_context("task", "compact")
+    assert record["sid"] == "original"
+    rt.conn, _ = response("original", "TR_SUMMARY remember project TR_END")
+    await rt.reset_context("task", "compact")
+    assert not record["sid"] and record["tokens"] == 0
+    rt.conn, proc = response("new", "done")
+    await rt.ask("task", "next", "test")
+    assert "remember project" in proc.stdin.write.call_args.args[0]
+    assert record["sid"] == "new" and not record.get("summary")
+    await rt.reset_context("task", "clear")
+    assert not record["sid"] and not record["summary"]

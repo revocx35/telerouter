@@ -193,7 +193,8 @@ class McpServer:
 
     # -- the question on smart screens (Yes / No) ----------------------------------------------------------
     def _displays(self):
-        return [c for c in self.engine.clients.values() if getattr(c, "display", False)]
+        return [c for c in self.engine.clients.values() if getattr(c, "display", False) or
+                (getattr(c, "agent_events", False) and c.client.agent_approvals)]
 
     def _send_displays(self, msg: dict) -> None:
         try:

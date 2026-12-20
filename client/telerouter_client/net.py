@@ -215,6 +215,8 @@ class Session:
                 elif t == "display":
                     if self.display is not None:
                         self.display.set_screen(obj)
+                elif t == "activity" and self.display is not None:
+                    self.display.activity(obj)
                 elif t == "approval":
                     if self.display is not None:
                         self.display.set_approval(obj)

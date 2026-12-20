@@ -731,6 +731,13 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         conn = engine.clients.get(cid)
         if conn:
             conn.client = new
+            if c.agent_approvals and not new.agent_approvals:
+                for uid in list(engine.events.active):
+                    await conn.send_json(dict(type="activity", id=uid, done=True))
+                for aid in list(engine.events.pending):
+                    await conn.send_json(dict(type="approval_done", id=aid))
+            if new.agent_approvals and not c.agent_approvals:
+                await engine.events.replay(conn)
             if not new.enabled:
                 await engine.detach_client(conn)
         return redact(new)
@@ -1088,7 +1095,10 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                     raise HTTPException(409, f"the task {x.name} already uses the session {t.tmux_name}")
 
     def task_out(t: ScheduledTask) -> dict:
-        return {**t.model_dump(), "tmux_name": t.tmux_name, **engine.scheduler.info(t)}
+        rt = engine.machine_rts.get(t.machine_id)
+        managed = getattr(rt, "managed", {}).get(t.tmux_name)
+        return {**t.model_dump(), "tmux_name": t.tmux_name, **engine.scheduler.info(t),
+                "native_context": bool(managed and managed.get("sid") and t.target == "task_session")}
 
     @app.get("/api/tasks")
     async def list_tasks():
@@ -1191,6 +1201,21 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         store.save()
         await screensmod.push(engine, cid)
         return screen_out(c)
+
+    @app.post("/api/tasks/{tid}/context/{mode}")
+    async def task_context(tid: str, mode: str):
+        from ..agents.runtime import AgentError
+        t = find(cfg.tasks, tid)
+        rt = engine.machine_rts.get(t.machine_id)
+        if (mode not in ("clear", "compact") or t.target != "task_session" or not rt
+                or tid in engine.scheduler.running or t.tmux_name not in engine.scheduler.st(tid)["sessions"]
+                or t.tmux_name not in rt.managed):
+            raise HTTPException(409, "An idle native task session is required")
+        try:
+            await rt.reset_context(t.tmux_name, mode)
+        except AgentError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"ok": True}
 
     @app.post("/api/tasks/{tid}/run")
     async def run_task(tid: str):
@@ -1384,7 +1409,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             raise HTTPException(404, str(e)) from e
         return await mem(engine.memory.send, OWNER, to, body.text, body.project, body.reply_to)
 
-    AGENT_PROTECTED = {"id", "session_uuid", "mcp_token_id", "host", "port", "username", "host_key"}
+    AGENT_PROTECTED = {"context_summary", "id", "session_uuid", "mcp_token_id", "host", "port", "username", "host_key"}
 
     def check_machine(a: Agent) -> None:
         if not store.machine(a.machine_id):
@@ -1419,6 +1444,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         if (new.kind, new.machine_id, new.workdir) != (a.kind, a.machine_id, a.workdir) or (
                 a.native != new.native and new.kind != "claude"):
             new.session_uuid = ""
+            new.context_summary = ""
         replace(cfg.agents, new)
         store.save()
         await engine.apply_config()
@@ -1475,6 +1501,15 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         from ..agents.runtime import AgentError
         try:
             runtime(aid).new_conversation()
+        except AgentError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"ok": True}
+
+    @app.post("/api/agents/{aid}/compact")
+    async def agent_compact(aid: str):
+        from ..agents.runtime import AgentError
+        try:
+            await runtime(aid).compact_context()
         except AgentError as e:
             raise HTTPException(409, str(e)) from e
         return {"ok": True}
@@ -2305,18 +2340,21 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                     client.platform = str(obj.get("platform") or "")[:64]
                     client.client_version = str(obj.get("version") or "")[:32]
                     conn.display = obj.get("display") is True
+                    conn.agent_events = obj.get("agent_events") is True
                     if conn.display:
                         client.display = True
                     store.save()
                     if conn.display:
                         await conn.send_json(screensmod.message(engine, client.id))
                         screensmod.calendar_soon(engine, client.id)
+                    if conn.display or (conn.agent_events and conn.client.agent_approvals):
                         await engine.mcp.show_open_approvals(conn)
+                        await engine.events.replay(conn)
                     vs = engine.speaker_for_mic(client.id)
                     if vs and conn.device_stt:    # the phone connects the moment it hears "Hey Jarvis"
                         engine.voice.phone_woke(vs)
                 elif t == "approval_answer":      # the owner tapped Yes/No on the screen (approval.py)
-                    if conn.display:
+                    if not engine.events.answer(conn, obj) and (conn.display or (getattr(conn, "agent_events", False) and conn.client.agent_approvals)):
                         engine.mcp.screen_answer(client.id, obj)
                 elif t == "display_size":         # the smart display page's size, for the layout editor
                     if conn.display:

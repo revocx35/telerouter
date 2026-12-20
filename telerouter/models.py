@@ -22,7 +22,7 @@ USER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/\[\]-]{0,80}$")
 WAKE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
-SECRET_FIELDS = {"password", "token", "password_hash", "totp_secret", "token_hash", "code_hash", "client_secret",
+SECRET_FIELDS = {"context_summary", "password", "token", "password_hash", "totp_secret", "token_hash", "code_hash", "client_secret",
                  "refresh_token", "app_password"}
 
 
@@ -146,6 +146,7 @@ class Client(BaseModel):
     # the app's voice assistant sheet, as the device reported it: True open, False closed, None never said.
     # A closed sheet means the person cannot hear an answer there (and it usually makes the device
     # disconnect), so an agent that finishes late can decide to phone them instead (mcp.list_speakers).
+    agent_approvals: bool = False
     assistant_open: bool | None = None
     assistant_changed: float = 0.0            # when the device last opened or closed it
     display: bool = False                     # its client serves a smart display page (hello "display": true)
@@ -384,6 +385,7 @@ class Agent(BaseModel):
     hermes_provider: str = ""
     extra_instructions: str = ""      # appended to the voice instructions
     mcp_remote_port: int = Field(default=47801, ge=1024, le=65535)
+    context_summary: str = ""
     session_uuid: str = ""            # Claude Code --session-id (kept across restarts with --resume)
     mcp_token_id: str = ""
     reply_timeout: int = Field(default=300, ge=10, le=3600)

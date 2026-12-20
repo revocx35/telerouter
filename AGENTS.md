@@ -61,6 +61,10 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - Gmail tools (0.21) live in `gmail.define_tools()`, not in `McpServer._define()` itself (the call to it sits at the
   end of `_define`); their scope is `gmail:<perm>` and visibility comes from `McpToken.gmail` (per account), never
   from `scopes`. Raise `GmailError` there; never put a refresh/access token into an error text or log line.
+- Native permissions (0.41) use agent_events.py. Require current, admin-trusted devices and expiring
+  one-time decisions. Never grant persistent permission or let these decisions satisfy the separate call
+  gate. Keep raw provider inputs out of activity events. Validate a compacted summary before dropping
+  the old session ID. Failed maintenance must preserve the run result.
 - Native providers share agents/native.py through AgentRuntime and MachineRuntime. Keep request text
   and credentials out of argv and errors. Never replay a disconnected turn. Test correlation, cancellation,
   history replay and machine session ownership in tests/test_native.py. Codex always uses native mode.

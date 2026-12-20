@@ -766,3 +766,16 @@ async def test_display_shows_a_call_approval_and_sends_the_tap_only_with_its_tok
         assert d.approval is None
     finally:
         await d.stop()
+
+
+def test_native_activity_overlap_and_disconnect():
+    from telerouter_client.display import Display
+    display = Display()
+    display.set_connected(True)
+    display.activity(dict(id="a", label="A", text="Working"))
+    display.activity(dict(id="b", label="B", text="Reading"))
+    assert display.snapshot()["activity"] == "B · Reading"
+    display.activity(dict(id="b", done=True))
+    assert display.snapshot()["activity"] == "A · Working"
+    display.set_connected(False)
+    assert not display.snapshot()["activity"]

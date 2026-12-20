@@ -207,6 +207,7 @@ class Display:
         self.feeds: dict = {}                    # section id -> VncViewer / RtspViewer (only while a page is open)
         self.size: tuple[int, int] | None = None
         self.on_size = None                      # callback(width, height): the session tells the server
+        self.activities = {}
         self.approval: dict | None = None        # {id, question, token, until}: an agent asks to call someone
         self.on_approval = None                  # callback(id, token, answer): the session tells the server
         names = {host, "localhost", "127.0.0.1", "[::1]"} if loopback(host) else {host}
@@ -217,7 +218,7 @@ class Display:
         return {"type": "snapshot", "name": self.name, "assistant": self.assistant, "connected": self.connected,
                 "state": self.state, "turns": self.turns, "partial": self.partial, "screen": self.screen, "font_family": self.font_family,
                 "tasks": self.tasks, "calendars": self.calendars, "frames": self.frame_origins(),
-                "approval": self._approval_ev()}
+                "approval": self._approval_ev(), "activity": self.activity_text()}
 
     # -- call approval -----------------------------------------------------------------------------
     def _approval_ev(self) -> dict | None:
@@ -319,9 +320,24 @@ class Display:
             self.name, self.assistant = name, assistant
             self._push({"type": "name", "name": name, "assistant": assistant})
 
+    def activity_text(self):
+        if not self.activities:
+            return ""
+        return next(reversed(self.activities.values()))
+
+    def activity(self, msg):
+        uid = str(msg.get("id", ""))[:32]
+        self.activities.pop(uid, None)
+        if not msg.get("done"):
+            self.activities[uid] = str(msg.get("label", ""))[:64] + " · " + str(msg.get("text", ""))[:80]
+        self._push({"type": "activity", "activity": self.activity_text()})
+
     def set_connected(self, up: bool) -> None:
         if up != self.connected:
             self.connected = up
+            if not up:
+                self.activities.clear()
+                self.approval = None
             # the server sends `state` only when it changes, so a fresh connection starts out idle
             self.state = "idle" if up else "offline"
             self._push({"type": "connected", "connected": up, "state": self.state})
@@ -563,6 +579,10 @@ class Display:
 
 
 def _sse(ev: dict) -> bytes:
+    # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
+    # Add a page revision only to that cache key, never to the CSP origins.
+    if "frames" in ev:
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.18"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -588,6 +608,7 @@ PAGE = """<!doctype html>
     <div id="status"></div>
     <div id="turns"></div>
   </section>
+  <div id="liveActivity" role="status" hidden></div>
   <section id="ask" hidden role="alertdialog" aria-labelledby="askq">
     <div class="askbox">
       <div id="askq"></div>
@@ -738,12 +759,17 @@ body.s-call .orb span:first-child, body.s-ringing .orb span:first-child { opacit
 @keyframes spin { to { transform:rotate(360deg); } }
 @keyframes wave { 0%,100% { transform:scale(.7); opacity:.25; } 50% { transform:scale(1); opacity:.9; } }
 @keyframes rise { from { transform:translateY(1.5vh); opacity:0; } to { transform:none; opacity:1; } }
+#liveActivity { position:fixed; bottom:4vh; left:50%; transform:translateX(-50%); z-index:9;
+  padding:1.5vh 3vh; border-radius:3vh; max-width:90vw; font-size:2.6vh; color:#fff;
+  background:#10293b; box-shadow:0 0.5vh 3vh #0005; pointer-events:none; overflow-wrap:anywhere; }
+#liveActivity::before { content:""; display:inline-block; height:1.2vh; width:1.2vh; border-radius:50%;
+  margin-right:1.3vh; background:#55e8c4; }
 #ask { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center;
   background:rgba(3,5,10,.94); cursor:auto; }
 #ask[hidden] { display:none; }
 .askbox { background:var(--bot); border:.25vh solid var(--accent); border-radius:3vh; padding:5vh 5vw;
   max-width:80vw; text-align:center; }
-#askq { font-size:4.4vh; line-height:1.3; margin-bottom:5vh; overflow-wrap:break-word; }
+#askq { max-height:55vh; overflow:auto; font-size:3.5vh; line-height:1.3; margin-bottom:5vh; overflow-wrap:break-word; }
 .askbtns { display:flex; gap:4vw; justify-content:center; }
 .askbtns button { font:inherit; font-size:4.4vh; font-weight:600; min-width:22vw; padding:2.6vh 3vw; border:0;
   border-radius:2vh; cursor:pointer; color:#04110b; background:var(--speak); }
@@ -1228,6 +1254,12 @@ JS = r"""
 
   // ---- events ------------------------------------------------------------------------------------------------
   function handle(ev) {
+    if (ev.type === "snapshot" || ev.type === "activity" || (ev.type === "connected" && !ev.connected)) {
+      var live = document.getElementById("liveActivity");
+      live.hidden = !ev.activity;
+      live.textContent = ev.activity || "";
+      if (ev.type === "connected") showAsk(null);
+    }
     if (ev.type === "snapshot") {
       nameEl.textContent = ev.name || "telerouter";
       assistant = ev.assistant || "Assistant";

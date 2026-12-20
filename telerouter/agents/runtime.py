@@ -421,7 +421,7 @@ class AgentRuntime:
         self.engine.store.save()
 
     async def _native_turn(self, prompt, timeout):
-        from .native import Session
+        from .native import Session, with_summary
         a = self.agent
         servers = {}
         if a.kind != "claude":
@@ -441,6 +441,7 @@ class AgentRuntime:
                     servers[extra.name]["bearer_token_env_var"] = f"TR_EXTRA_{i}"
                 elif extra.token:
                     servers[extra.name]["http_headers"] = {"Authorization": "Bearer " + extra.token}
+        prompt = with_summary(prompt, a.context_summary)
         model = a.model
         if a.kind == "hermes" and a.hermes_provider and model:
             model = a.hermes_provider + ":" + model
@@ -448,17 +449,45 @@ class AgentRuntime:
             prompt = voice_instructions(a) + "\n\n" + prompt
         self.active = Session(a.kind, self.driver.workdir, self._remember, sid=a.session_uuid,
                               model=model, effort=a.effort, permissions=a.permission_mode,
-                              files=self.dir, instructions=voice_instructions(a), servers=servers)
+                              files=self.dir, instructions=voice_instructions(a), servers=servers,
+                              events=getattr(self.engine, "events", None), label=a.name)
         try:
             result = await self.active.ask(self.conn, prompt, timeout)
-            self.context_tokens = self.active.tokens
+            self.context_tokens = self.active.tokens or self.context_tokens + max(1, (len(prompt) + len(result)) // 3)
+            if a.context_summary:
+                self.agent.context_summary = ""
+                self.engine.store.save()
+            reset = self.pending_reset
+            if not reset and a.context_limit_k and self.context_tokens >= a.context_limit_k * 1000:
+                reset = ("compact", "", 0)
+            if reset:
+                self.current_source = None
+                try:
+                    await self._reset_native(reset[0], reset[1])
+                except (AgentError, OSError) as ex:
+                    log.warning("Native context maintenance failed (%s)", type(ex).__name__)
             return result
         finally:
+            self.pending_reset = None
             self.active = None
-            if self.pending_reset:
-                self.pending_reset = None
-                self._remember("")
-                self.context_tokens = 0
+
+    async def _reset_native(self, mode, keep):
+        from .native import compact
+        a = self.agent
+        if mode == "compact":
+            summary = await compact(self.conn, a.kind, self.driver.workdir, a.session_uuid,
+                                    a.model, keep, getattr(self.engine, "events", None), a.name)
+        else:
+            summary = ""
+        self.agent.context_summary = summary
+        self._remember("")
+        self.context_tokens = 0
+
+    async def compact_context(self):
+        if not self.native or not self._ready.is_set() or self._lock.locked():
+            raise AgentError("A ready, idle native agent is required")
+        async with self._lock:
+            await self._reset_native("compact", "")
 
     async def screen(self) -> str:
         if self.native:
@@ -650,8 +679,9 @@ class AgentRuntime:
         """The web UI's "New conversation". Claude Code: restart on a new session id. Hermes: type its
         titled /new once no request is running (a restart would resume the same titled session)."""
         if self.native:
-            if self.pending:
+            if self.pending or self._lock.locked():
                 raise AgentError("wait for the current answer first")
+            self.agent.context_summary = ""
             self._remember("")
             self.context_tokens = 0
         elif self.agent.kind == "claude":
@@ -665,8 +695,8 @@ class AgentRuntime:
     def request_reset(self, mode: str, keep: str) -> str:
         """Called by the agent through MCP; runs right after its current turn ends."""
         assert self.driver
-        if self.native and (mode != "clear" or not self.pending):
-            raise AgentError("native sessions only support clear during a turn")
+        if self.native and (mode not in ("clear", "compact") or not self.pending):
+            raise AgentError("context reset requires an active turn")
         if not self.native and not self.driver.reset_keys(mode, keep):
             raise AgentError(f"{self.agent.kind} has no '{mode}' command; use mode compact")
         self.pending_reset = (mode, keep, time.time())

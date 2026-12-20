@@ -85,18 +85,39 @@ Then say *"Hey Jarvis"*: a blip means it listens, a second blip means it got you
 Use `claude` with print and stream-json support, `codex app-server` or `hermes acp` on the SSH host.
 No extra server port is needed. Ready means the SSH connection and executable are available. Model access
 and billing are checked on the first request. Each turn starts a process and resumes the saved conversation.
-Use **New conversation** for a fresh start. Native sessions have no terminal to attach to. Keep the legacy
-mode for interactive dialogs or explicit context compaction. Never edit the same conversation in two clients.
+Use **New conversation** for a fresh start. Native sessions have no terminal to attach to. For direct terminal access, keep the legacy mode. Never edit the same conversation in two clients.
 
 Claude can reuse a saved conversation ID. Switching from interactive Hermes starts a fresh ACP conversation.
 The original pane stays on the host. A task that owns a visible Claude pane imports its conversation ID
 on the next run. Existing external terminals retain the tmux route. For native API sessions the screen
 endpoint returns the last reply. Per-session API MCP settings remain Claude-only.
 
-Codex uses a read-only filesystem sandbox. Interactive approvals fail closed. Native Hermes and Codex
+Codex uses a read-only filesystem sandbox. Unsupported approval requests fail closed. Native Hermes and Codex
 extra MCP servers need publicly trusted certificates and automatic tool approval. Existing call approvals
 still apply. Cancellation is best effort. Check remote activity after a timeout or disconnect before manually
 retrying a request that could have side effects. Native turns are never automatically resubmitted.
+
+### Live activity and approvals
+
+In **Speakers → Devices**, choose **Allow approvals** for a trusted smart display (client 0.18 or later)
+or Android phone (app 0.5 or later). Only enable this on devices where everyone with screen access can
+be trusted to approve an action. The phone receives events while the Hey Jarvis connection is open.
+Unlock the phone to review a request. Activity includes short status messages for tools, work and context
+maintenance. The first valid answer dismisses the question on all connected screens.
+
+Provider permissions still apply. Only actions requiring a supported provider prompt pause for review.
+For Claude Code, select **default** permission mode to review more actions. Auto-approved tools do not
+prompt. A Yes applies once. Unanswered questions expire after 90 seconds or when the turn ends.
+Call approval remains a separate check.
+
+### Context maintenance
+
+**Compact context** asks the provider for a short summary, then carries it into a fresh conversation.
+This costs an additional model turn and can omit details. **New conversation** or **Clear context**
+drops the current reference without carrying anything forward. Neither operation deletes provider history.
+Native agents and kept tasks compact at their configured limit after a successful turn. Set the limit to
+zero to disable automatic maintenance. When usage is unavailable the count is estimated from text and
+may miss tool output. A failed summary keeps the original conversation.
 
 ## Speakers from several devices
 
@@ -226,10 +247,9 @@ cron expression, in a time zone. Each task runs in one of three places:
 - **A new session for every run**: a new agent session (`<task>-MMDD-HHMM`) on a
   machine, in a folder you pick. The sessions of the last few runs stay open for you to look at.
 - **Its own session**: one session the task keeps between runs (`task-<name>`), started on its first
-  run. Give it an **advised context size** (e.g. 300 = 300k tokens): when the context is above it after a
-  run, the agent gets a gentle reminder that its context is high and that it may clear or compact it if it
-  isn't working on something and doesn't need it. The agent decides. If it keeps its context, it is
-  reminded again only after its context has grown another 10%. Works with Claude Code and Hermes.
+  run. Set its **Context limit** in thousands of tokens. Native sessions automatically compact at the
+  threshold. Legacy terminal sessions receive an advisory reminder. Use **Compact context** or
+  **Clear context** on an idle, initialized native task session to manage it between runs.
 
 The page keeps each run's answer, how long it took and the session it ran in, with *Run now* and *Stop run*.
 Sessions use the machine's new-session permission mode and the task's **Model**: click the box to see every model

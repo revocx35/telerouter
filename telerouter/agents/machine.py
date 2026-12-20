@@ -664,10 +664,18 @@ class MachineRuntime:
     async def reset_context(self, session: str, mode: str, keep: str = "") -> None:
         """Type /clear or /compact (Hermes: /new or /compress) into an idle agent session."""
         if session in self.managed:
-            if mode != "clear":
-                raise AgentError("native session compaction is unavailable")
-            self.managed[session].update(sid="", tokens=0)
-            self._save_sessions()
+            from .native import compact
+            async with self._locks.setdefault(session, asyncio.Lock()):
+                record = self.managed.get(session)
+                if not record or mode not in ("compact", "clear"):
+                    raise AgentError("Unknown session or context action")
+                summary = ""
+                if mode == "compact":
+                    summary = await compact(self.conn, record["kind"], record["path"], record["sid"],
+                                            record["model"] or self.machine.new_session_model, keep,
+                                            getattr(self.engine, "events", None), session)
+                record.update(sid="", tokens=0, summary=summary)
+                self._save_sessions()
             return
         keys = (hermes_reset_keys(mode, keep) if self.machine.agent_kind == "hermes"
                 else claude_reset_keys(mode, keep))
@@ -703,7 +711,7 @@ class MachineRuntime:
                           f"text-to-speech, no markdown] {' '.join(text.split())}")
             timeout = timeout or self.machine.reply_timeout
             if session in self.managed:
-                from .native import Session
+                from .native import Session, with_summary
                 record = self.managed[session]
                 def remember(sid):
                     record["sid"] = sid
@@ -711,9 +719,12 @@ class MachineRuntime:
                 turn = Session(record["kind"], record["path"], remember, sid=record["sid"],
                                files=record["files"], model=record["model"] or (
                                    self.machine.new_session_model if record["kind"] != "hermes" else ""),
-                               permissions=self.machine.new_session_permission_mode)
+                               permissions=self.machine.new_session_permission_mode,
+                               events=getattr(self.engine, "events", None), label=session)
+                prompt = with_summary(prompt, record.get("summary"))
                 answer = await turn.ask(self.conn, prompt, timeout)
-                record["tokens"] = turn.tokens
+                record.pop("summary", None)
+                record["tokens"] = turn.tokens or record.get("tokens", 0) + max(1, (len(prompt) + len(answer)) // 3)
                 self._save_sessions()
                 return answer
             if self.machine.agent_kind == "codex":
