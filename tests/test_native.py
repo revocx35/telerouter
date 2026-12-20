@@ -1,0 +1,127 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from telerouter.agents.machine import MachineRuntime
+from telerouter.agents.native import Session
+from telerouter.agents.runtime import AgentError, AgentRuntime, Source
+from telerouter.agents.drivers import make_driver
+from telerouter.models import Agent, Machine
+
+
+def connection(*events):
+    proc = Mock()
+    proc.stdout.readline = AsyncMock(side_effect=[json.dumps(e) + "\n" for e in events] + [""])
+    return SimpleNamespace(create_process=AsyncMock(return_value=proc)), proc
+
+
+def result(i, **data):
+    return {"id": i, "result": data}
+
+
+def chunk(text, sid="h"):
+    return {"method": "session/update", "params": {"sessionId": sid, "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}
+
+
+async def test_hermes_load_discards_history_and_other_sessions():
+    conn, proc = connection(result(1), chunk("old"), result(2), chunk("unrelated", "b"), chunk("new"),
+                            chunk(" answer"), result(3, stopReason="end_turn"))
+    s = Session("hermes", "/tmp", Mock(), sid="h")
+    assert await s.ask(conn, "hi", 3) == "new answer"
+    assert "session/load" in proc.stdin.write.call_args_list[1].args[0]
+    proc.close.assert_called_once()
+
+
+async def test_codex_ignores_intermediate_messages_and_wrong_turn():
+    def notify(method, **data):
+        return {"method": method, "params": {"threadId": "c", **data}}
+
+    conn, proc = connection(result(1), result(2, thread={"id": "c"}), result(3, turn={"id": "t"}),
+        notify("item/completed", turnId="t", item={"type": "agentMessage", "phase": "commentary", "text": "wait"}),
+        notify("turn/completed", turn={"id": "old", "status": "failed"}),
+        notify("item/completed", turnId="t", item={"type": "agentMessage", "text": "ok"}),
+        notify("turn/completed", turn={"id": "t", "status": "completed"}))
+    saved = []
+    s = Session("codex", "/tmp", saved.append)
+    assert await s.ask(conn, "hi", 3) == "ok"
+    assert saved == ["c"]
+    assert Agent(name="C", kind="codex").model == ""
+
+
+@pytest.mark.parametrize("event", [{"error": {"message": "private"}, "id": 1},
+                                   {"method": "requestApproval", "id": 1}, None])
+async def test_fail_closed_no_replay(event):
+    conn, proc = connection(*([event] if event else []))
+    with pytest.raises(AgentError) as err:
+        await Session("codex", "/tmp", Mock()).ask(conn, "hi", 2)
+    assert "private" not in str(err.value)
+    proc.stdin.write.assert_called_once()
+
+
+@pytest.mark.parametrize("kind,method", [("hermes", "session/cancel"), ("codex", "turn/interrupt")])
+async def test_interrupt(kind, method):
+    conn, proc = connection()
+    s = Session(kind, "/tmp", Mock(), sid="sid")
+    s.proc, s.turn = proc, "turn"
+    await s.interrupt()
+    assert json.loads(proc.stdin.write.call_args.args[0])["method"] == method
+    proc.close.assert_called_once()
+
+
+async def test_claude_managed_source_and_resume():
+    a = Agent(name="test", native=True, session_uuid="previous")
+    engine = SimpleNamespace(store=Mock())
+    rt = AgentRuntime(engine, a)
+    rt.driver = make_driver(a, "/home/test", "/tmp", "http://localhost")
+    rt.state = "ready"
+    rt._ready.set()
+    rt.conn, proc = connection({"type": "result", "session_id": "previous", "subtype": "success", "result": "yes"})
+    assert await rt.ask("question", Source("speaker", "Kitchen")) == "yes"
+    assert not rt.pending and not rt.current_source
+    cmd = rt.conn.create_process.call_args.args[0]
+    assert "--resume previous" in cmd and "question" not in cmd and "tmux" not in cmd
+    rt.new_conversation()
+    assert not a.session_uuid
+
+
+async def test_machine_session_persistence_and_cleanup(tmp_path):
+    engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path), merge_tmux_sessions=Mock())
+    m = Machine(name="test", host="localhost", username="tester", native=True, allow_api_sessions=True, list_tmux=False)
+    rt = MachineRuntime(engine, m)
+    rt.home, rt.state = "/home/test", "ready"
+    rt._sh = AsyncMock(return_value="ok")
+    await rt.new_session("example", by_api=True)
+    rt.conn, proc = connection({"type": "result", "session_id": "saved", "subtype": "success", "result": "yes"})
+    assert await rt.ask("example", "private question", "") == "yes"
+    assert json.loads(rt.registry.read_text())["example"]["sid"] == "saved"
+    assert "private question" not in rt.registry.read_text()
+    assert not await rt.list_sessions()
+    await rt.kill_session("example")
+    assert not json.loads(rt.registry.read_text())
+
+
+async def test_kept_task_adopts_existing_claude_id(tmp_path):
+    engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path), merge_tmux_sessions=Mock())
+    m = Machine(name="test", host="localhost", username="tester", native=True)
+    rt = MachineRuntime(engine, m)
+    rt._sh = AsyncMock(return_value="kept|~|claude|~|/home/test")
+    rt.claude_transcript = AsyncMock(return_value="/home/test/existing.jsonl")
+    await rt.adopt_task("kept", "sonnet")
+    assert rt.managed["kept"]["sid"] == "existing"
+    assert rt.managed["kept"]["path"] == "/home/test"
+    await rt.adopt_task("kept", "sonnet")
+    rt.claude_transcript.assert_awaited_once()
+
+
+async def test_deadline_stops_waiting_without_replaying():
+    conn, proc = connection()
+    proc.stdout.readline = asyncio.Event().wait
+    s = Session("claude", "/tmp", Mock())
+    with pytest.raises(AgentError, match="outcome unknown"):
+        await s.ask(conn, "work", .05)
+    proc.terminate.assert_called_once()
+    proc.stdin.write.assert_called_once_with("work")

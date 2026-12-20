@@ -71,9 +71,9 @@ def split_text(text: str, limit: int = CHUNK) -> list[str]:
     return parts
 
 
-def footer_text(session: str, machine: str, agent: str = "") -> str:
+def footer_text(session: str, machine: str, agent: str = "", native: bool = False) -> str:
     """The last line of an agent's message: which tmux session it came from."""
-    where = f"tmux {session}" + (f" on {machine}" if machine else "")
+    where = (session if native else f"tmux {session}") + (f" on {machine}" if machine else "")
     return f"— {agent} · {where}" if agent else f"— {where}"
 
 
@@ -521,6 +521,7 @@ class Messaging:
         e = self.engine
         t = self.targets.get(chat)
         origin = self._default_origin()
+        native = False
         keep = asyncio.create_task(self._typing_loop(ch)) if ch.typing else None
         try:
             if t:
@@ -531,6 +532,7 @@ class Messaging:
                     reply = "That machine is not connected."
                 else:
                     header = f"text message from {who or 'the owner'} via {ch.label}: answer as normal written text, not for text-to-speech"
+                    native = t["session"] in getattr(rt, "managed", {})
                     reply = await rt.ask(t["session"], text, ch.label, header=header)
             else:
                 agent = e.store.default_agent()
@@ -540,6 +542,9 @@ class Messaging:
                 else:
                     label = (f"text message from {who or 'the owner'} via {ch.label}: "
                              "answer as normal written text, not for text-to-speech")
+                    native = getattr(art, "native", False)
+                    if native:
+                        origin = (agent.name, origin[1], agent.kind)
                     reply = await art.ask(text, Source("message", label))
         except AgentError as ex:
             reply = f"Sorry, {ex}."
@@ -549,7 +554,7 @@ class Messaging:
         finally:
             if keep:
                 keep.cancel()
-        await self._say(chat, ch, reply, footer=footer_text(origin[2], origin[1], origin[0]) if origin[2] else "")
+        await self._say(chat, ch, reply, footer=footer_text(origin[2], origin[1], origin[0], native) if origin[2] else "")
 
     @staticmethod
     async def _typing_loop(ch: Channel) -> None:

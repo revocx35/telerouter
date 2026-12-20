@@ -215,7 +215,7 @@ class ApiSessions:
         rt = self._machine(body.machine)
         m = rt.machine
         if body.mcp_servers and m.agent_kind != "claude":
-            raise ApiError(400, f"{m.name} runs Hermes: MCP servers per session need a Claude Code machine")
+            raise ApiError(400, f"{m.name} runs {m.agent_kind}: MCP servers per session need a Claude Code machine")
         names = [s.name for s in body.mcp_servers]
         if len(set(names)) != len(names):
             raise ApiError(422, "MCP server names must differ")
@@ -227,7 +227,8 @@ class ApiSessions:
             raise ApiError(409, f"a session called {name} is already open on {m.name}")
         folder = " ".join(body.folder.split()) or f"~/telerouter-api/{name}"
         sid = "s_" + secrets.token_hex(6)
-        r = {"id": sid, "token_id": tok.id, "app": tok.name, "machine_id": m.id, "machine": m.name, "name": name,
+        native = getattr(m, "native", False) or m.agent_kind == "codex"
+        r = {"target": f"api-{sid}" if native else name, "native": native, "id": sid, "token_id": tok.id, "app": tok.name, "machine_id": m.id, "machine": m.name, "name": name,
              "folder": folder, "state": "starting", "reply": "", "error": "", "turns": 0, "created": time.time(),
              "updated": time.time(), "mcp_servers": names, "files_dir": "", "model": body.model}
         self.records[sid] = r
@@ -241,14 +242,14 @@ class ApiSessions:
             files_dir = ""
             if body.mcp_servers:
                 home = rt.home or (await rt._sh('printf %s "$HOME"')).strip()
-                files_dir = f"{home}/.telerouter/api/{r['name']}"
+                files_dir = f"{home}/.telerouter/api/{r.get('target', r['name'])}"
                 if not re.match(r"^/[A-Za-z0-9_./-]+$", files_dir):
                     raise AgentError(f"unusable home folder on {rt.machine.name}")
                 r["files_dir"] = files_dir
                 for path, content in session_files(body.mcp_servers).items():
                     if not await rt._write_remote(f"{files_dir}/{path}", content):
                         raise AgentError(f"could not write the session's MCP settings on {rt.machine.name}")
-            info = await rt.new_session(r["name"], r["folder"], by_api=True, files_dir=files_dir, model=body.model)
+            info = await rt.new_session(r.get("target", r["name"]), r["folder"], by_api=True, files_dir=files_dir, model=body.model)
             self._set(r, folder=info.get("path") or r["folder"], state="idle")
             if body.prompt.strip():
                 await self._turn(r, rt, body.prompt, body.timeout, app)
@@ -267,11 +268,14 @@ class ApiSessions:
         header = (f'task from the app "{app}" (telerouter Sessions API): nobody is watching this session live. '
                   "Do the task, then end with a short summary of the result")
         try:
-            reply = await rt.ask(r["name"], text, label="", header=header,
+            target = r.get("target", r["name"])
+            if r.get("native") and target not in rt.managed:
+                raise AgentError("native session unavailable")
+            reply = await rt.ask(target, text, label="", header=header,
                                  timeout=float(timeout or rt.machine.reply_timeout))
             self._set(r, state="idle", reply=reply[:20_000], turns=int(r.get("turns") or 0) + 1)
         except AgentError as e:
-            still = "still working" in str(e)
+            still = "still working" in str(e) or "outcome unknown" in str(e)
             self._set(r, state="lost" if still else "failed", error=str(e))
 
     async def send(self, tok: "McpToken", sid: str, body: SendText) -> dict:
@@ -293,6 +297,8 @@ class ApiSessions:
         if not rt:
             raise ApiError(502, f"{r['machine']} is not connected")
         try:
+            if r.get("native"):
+                return r.get("reply") or ""
             return strip_ansi(await rt.tmux_screen(r["name"], max(0, min(int(history), 2000))))
         except AgentError as e:
             raise ApiError(502, str(e)) from e
@@ -305,7 +311,9 @@ class ApiSessions:
         rt = self.engine.machine_rts.get(r["machine_id"])
         if rt and rt.state == "ready" and r["state"] != "closed":
             try:
-                await rt.kill_session(r["name"])
+                target = r.get("target", r["name"])
+                if not r.get("native") or target in rt.managed:
+                    await rt.kill_session(target)
             except Exception as e:
                 raise ApiError(502, f"could not close the session: {_short(e)}") from e
             await self._remove_files(r, rt)

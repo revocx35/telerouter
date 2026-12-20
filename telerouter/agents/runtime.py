@@ -20,7 +20,7 @@ from .. import __version__
 from ..models import Agent, McpToken
 from ..security import new_token, token_hash, token_matches
 from . import ssh
-from .drivers import Driver, hermes_context_size, make_driver
+from .drivers import Driver, hermes_context_size, make_driver, voice_instructions
 
 if TYPE_CHECKING:
     from ..engine import Engine
@@ -81,6 +81,7 @@ class AgentRuntime:
         self.home = ""
         self.driver: Driver | None = None
         self.session_alive = False
+        self.active = None
         self.pending: Pending | None = None
         self.current_source: Source | None = None
         self.log: deque[dict] = deque(maxlen=50)     # recent exchanges for the UI
@@ -93,6 +94,10 @@ class AgentRuntime:
         self.pending_reset: tuple[str, str, float] | None = None   # (mode, keep, requested_at)
 
     # -- lifecycle --------------------------------------------------------------------------
+    @property
+    def native(self):
+        return self.agent.native or self.agent.kind == "codex"
+
     def start(self) -> None:
         if not self._task:
             self._task = asyncio.create_task(self._run())
@@ -105,11 +110,13 @@ class AgentRuntime:
             self._task = None
         await self._close()
         self.state = "stopped"
-        if self.pending and not self.pending.future.done():
+        if not self.native and self.pending and not self.pending.future.done():
             self.pending.future.set_exception(AgentError("agent stopped"))
 
     async def _close(self) -> None:
         self._ready.clear()
+        if self.native:
+            self.session_alive = False
         if self._listener:
             with contextlib.suppress(Exception):
                 self._listener.close()
@@ -143,7 +150,7 @@ class AgentRuntime:
                 self.state, self.error = "error", _short(e)
                 log.exception("[%s] agent runtime failed", self.agent.name)
             await self._close()
-            if self.pending and not self.pending.future.done():
+            if not self.native and self.pending and not self.pending.future.done():
                 self.pending.future.set_exception(AgentError(f"agent connection lost: {self.error}"))
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 120.0)
@@ -154,8 +161,9 @@ class AgentRuntime:
         self.home = (await self._sh('printf %s "$HOME"', check=True)).strip()
         if not self.home.startswith("/"):
             raise AgentError("could not read $HOME on the agent host")
+        commands = a.kind if self.native else "tmux " + a.kind
         missing = (await self._sh(
-            f'{_paths()}; for c in tmux {"claude" if a.kind == "claude" else "hermes"}; do '
+            f'{_paths()}; for c in {commands}; do '
             'command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done')).strip()
         if missing:
             raise AgentError(f"not installed on {a.host}: {missing}")
@@ -173,6 +181,19 @@ class AgentRuntime:
 
     async def _serve(self) -> None:
         a = self.agent
+        if self.native:
+            while self.conn and not self.conn.is_closed():
+                if self.agent.autostart or self._restart.is_set():
+                    self._restart.clear()
+                    async with self._lock:
+                        if self.agent.autostart:
+                            await self._prepare_native()
+                else:
+                    self.state = "idle"
+                while not self._restart.is_set() and not self.conn.is_closed():
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._restart.wait(), 3)
+            raise AgentError("SSH disconnected")
         tail = asyncio.create_task(self._tail_events())
         try:
             self.session_alive = await self._has_session()
@@ -372,7 +393,76 @@ class AgentRuntime:
         self.engine.store.save()
         return token
 
+    async def _prepare_native(self):
+        self.state = "starting"
+        self._ready.clear()
+        a = self.agent
+        self.driver = make_driver(a, self.dir, ssh.remote_path(self.home, a.workdir), self.driver.mcp_url)
+        token = await self._issue_mcp_token()
+        await self._write_file(self.dir + "/mcp-token", token, 0o600)
+        await self._sh("mkdir -p -- " + ssh.q(self.driver.workdir), check=True)
+        if a.kind == "codex":
+            for i, extra in enumerate(self.driver.extra_servers):
+                if extra.token:
+                    await self._write_file(f"{self.dir}/codex-{i}", extra.token, 0o600)
+        if a.kind == "claude":
+            for path, (content, mode) in self.driver.files(token).items():
+                if path.endswith(("/start.sh", "/hook.sh")):
+                    continue
+                if path.endswith("/settings.json"):
+                    content = json.dumps({"permissions": json.loads(content)["permissions"]})
+                await self._write_file(path, content, mode)
+        self.session_alive = True
+        self.state = "ready"
+        self._ready.set()
+
+    def _remember(self, sid):
+        self.agent.session_uuid = sid
+        self.engine.store.save()
+
+    async def _native_turn(self, prompt, timeout):
+        from .native import Session
+        a = self.agent
+        servers = {}
+        if a.kind != "claude":
+            servers["telerouter"] = {"url": self.driver.mcp_url}
+            if a.kind == "codex":
+                servers["telerouter"]["bearer_token_env_var"] = "TR_MCP_TOKEN"
+            else:
+                token = (await self._sh("cat " + ssh.q(self.dir + "/mcp-token"), check=True)).strip()
+                servers["telerouter"]["http_headers"] = {"Authorization": "Bearer " + token}
+            for i, extra in enumerate(self.driver.extra_servers):
+                if not extra.auto_approve:
+                    raise AgentError("Native Codex and Hermes cannot prompt for extra MCP approval")
+                if extra.tls_ca:
+                    raise AgentError("Native Codex and Hermes require host trust for extra MCP certificates")
+                servers[extra.name] = {"url": extra.url}
+                if extra.token and a.kind == "codex":
+                    servers[extra.name]["bearer_token_env_var"] = f"TR_EXTRA_{i}"
+                elif extra.token:
+                    servers[extra.name]["http_headers"] = {"Authorization": "Bearer " + extra.token}
+        model = a.model
+        if a.kind == "hermes" and a.hermes_provider and model:
+            model = a.hermes_provider + ":" + model
+        if a.kind == "hermes":
+            prompt = voice_instructions(a) + "\n\n" + prompt
+        self.active = Session(a.kind, self.driver.workdir, self._remember, sid=a.session_uuid,
+                              model=model, effort=a.effort, permissions=a.permission_mode,
+                              files=self.dir, instructions=voice_instructions(a), servers=servers)
+        try:
+            result = await self.active.ask(self.conn, prompt, timeout)
+            self.context_tokens = self.active.tokens
+            return result
+        finally:
+            self.active = None
+            if self.pending_reset:
+                self.pending_reset = None
+                self._remember("")
+                self.context_tokens = 0
+
     async def screen(self) -> str:
+        if self.native:
+            return ""
         try:
             return await self._sh(self._tmux("capture-pane", "-p", "-t", self._pane),
                                   timeout=10)
@@ -384,7 +474,12 @@ class AgentRuntime:
 
     async def stop_session(self) -> None:
         self.agent.autostart = False
-        await self._kill_session()
+        if self.native:
+            self._restart.clear()
+            self._ready.clear()
+            await self.interrupt()
+        else:
+            await self._kill_session()
         self.session_alive = False
         self.state = "idle"
 
@@ -405,8 +500,8 @@ class AgentRuntime:
                 raise AgentError(f"{a.name} did not start") from e
             assert self.driver
             nonce = secrets.token_hex(3)
-            header = request_header(nonce, source.label, self.context_tokens, a.context_limit_k)
-            prompt = self.driver.prompt_text(" ".join(text.split()), header)
+            header = request_header(nonce, source.label, self.context_tokens, 0 if self.native else a.context_limit_k)
+            prompt = self.driver.prompt_text(text.strip() if self.native else " ".join(text.split()), header)
             fut = asyncio.get_running_loop().create_future()
             self.pending = Pending(nonce, text, source, fut)
             self.pending.on_note = on_note  # type: ignore[attr-defined]
@@ -414,6 +509,10 @@ class AgentRuntime:
             entry = {"at": time.time(), "source": source.label, "text": text, "reply": None}
             self.log.append(entry)
             try:
+                if self.native:
+                    reply = await self._native_turn(prompt, timeout or a.reply_timeout)
+                    entry["reply"] = reply
+                    return reply
                 await self._type(prompt)
                 watch = asyncio.create_task(self._watch_turn_end(self.pending)) if a.kind == "claude" else None
                 try:
@@ -423,6 +522,9 @@ class AgentRuntime:
                         watch.cancel()
                 entry["reply"] = reply
                 return reply
+            except AgentError as e:
+                entry["reply"] = str(e)
+                raise
             except TimeoutError as e:
                 entry["reply"] = "(no answer in time)"
                 raise AgentError(f"{a.name} did not answer within {round(timeout or a.reply_timeout)} s") from e
@@ -439,6 +541,10 @@ class AgentRuntime:
         await self._sh(self._tmux("send-keys", "-t", s, "Enter"), check=True)
 
     async def interrupt(self) -> None:
+        if self.native:
+            if self.active:
+                await self.active.interrupt()
+            return
         with contextlib.suppress(Exception):
             await self._sh(self._tmux("send-keys", "-t", self._pane, "Escape"))
 
@@ -543,7 +649,12 @@ class AgentRuntime:
     def new_conversation(self) -> None:
         """The web UI's "New conversation". Claude Code: restart on a new session id. Hermes: type its
         titled /new once no request is running (a restart would resume the same titled session)."""
-        if self.agent.kind == "claude":
+        if self.native:
+            if self.pending:
+                raise AgentError("wait for the current answer first")
+            self._remember("")
+            self.context_tokens = 0
+        elif self.agent.kind == "claude":
             self.request_restart()
         else:
             if not self.driver or not self._ready.is_set():
@@ -554,7 +665,9 @@ class AgentRuntime:
     def request_reset(self, mode: str, keep: str) -> str:
         """Called by the agent through MCP; runs right after its current turn ends."""
         assert self.driver
-        if not self.driver.reset_keys(mode, keep):
+        if self.native and (mode != "clear" or not self.pending):
+            raise AgentError("native sessions only support clear during a turn")
+        if not self.native and not self.driver.reset_keys(mode, keep):
             raise AgentError(f"{self.agent.kind} has no '{mode}' command; use mode compact")
         self.pending_reset = (mode, keep, time.time())
         log.info("[%s] context %s requested (%s)", self.agent.name, mode, keep[:80] or "nothing kept")
@@ -621,7 +734,7 @@ class AgentRuntime:
         return {"id": a.id, "state": self.state, "error": self.error, "session_alive": self.session_alive,
                 "context_tokens": self.context_tokens,
                 "busy": self.pending is not None,
-                "attach": f"ssh -t {a.username}@{a.host}{' -p ' + str(a.port) if a.port != 22 else ''} "
+                "attach": "" if self.native else f"ssh -t {a.username}@{a.host}{' -p ' + str(a.port) if a.port != 22 else ''} "
                           f"tmux attach -t {a.session_name}",
                 "log": list(self.log)[-10:]}
 

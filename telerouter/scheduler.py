@@ -243,6 +243,8 @@ class Scheduler:
             return f"{a.name if a else 'the agent'}'s conversation"
         m = store.machine(t.machine_id)
         mname = m.name if m else "?"
+        if m and (getattr(m, "native", False) or m.agent_kind == "codex"):
+            return f"{t.tmux_name} on {mname}" if t.target == "task_session" else f"a new session on {mname}"
         if t.target == "task_session":
             return f"tmux {t.tmux_name} on {mname}"
         return f"a new tmux session on {mname}"
@@ -284,7 +286,9 @@ class Scheduler:
             await self._prune(t, mrt)
         else:
             name = t.tmux_name
-            if (name in s["sessions"] and mrt.machine.agent_kind == "claude" and await mrt.has_session(name)
+            if name in s["sessions"] and getattr(mrt.machine, "native", False) and hasattr(mrt, "adopt_task"):
+                await mrt.adopt_task(name, t.model)
+            if (name not in getattr(mrt, "managed", {}) and name in s["sessions"] and mrt.machine.agent_kind == "claude" and await mrt.has_session(name)
                     and not await mrt.claude_transcript(name)):
                 # our session, but claude in it has exited (left at its shell): start it again
                 log.info("task %s: no Claude Code is running in %s - starting it again", t.name, name)

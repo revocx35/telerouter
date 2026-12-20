@@ -1416,6 +1416,9 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                     s.pop("token_set", None)
         new = merge(Agent, a, payload, protected=AGENT_PROTECTED)
         check_machine(new)
+        if (new.kind, new.machine_id, new.workdir) != (a.kind, a.machine_id, a.workdir) or (
+                a.native != new.native and new.kind != "claude"):
+            new.session_uuid = ""
         replace(cfg.agents, new)
         store.save()
         await engine.apply_config()
@@ -1425,7 +1428,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     async def delete_agent(aid: str):
         a = find(cfg.agents, aid)
         rt = engine.agent_rts.get(aid)
-        if rt and rt.conn:
+        if rt and rt.conn and not rt.native:
             try:
                 await rt._kill_session()
             except Exception:
@@ -1466,7 +1469,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     @app.post("/api/agents/{aid}/new-conversation")
     async def agent_new_conversation(aid: str):
         a = find(cfg.agents, aid)
-        if a.kind == "claude":
+        if a.kind == "claude" and not a.native:
             a.session_uuid = str(uuid.uuid4())
             store.save()
         from ..agents.runtime import AgentError

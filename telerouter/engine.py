@@ -33,7 +33,7 @@ SYNC_INTERVAL = 600
 
 
 def _conn_sig(a: Agent) -> tuple:
-    return (a.enabled, a.host, a.port, a.username, a.host_key, a.kind, a.mcp_remote_port)
+    return (a.enabled, a.host, a.port, a.username, a.host_key, a.kind, a.native, a.mcp_remote_port)
 
 
 def _launch_sig(a: Agent) -> tuple:

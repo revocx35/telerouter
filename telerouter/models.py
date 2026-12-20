@@ -313,7 +313,7 @@ class ExternalMcpServer(ExtraMcpServer):
         return list(dict.fromkeys(v))
 
 
-AgentKind = Literal["claude", "hermes"]
+AgentKind = Literal["claude", "hermes", "codex"]
 
 
 class Machine(BaseModel):
@@ -325,7 +325,8 @@ class Machine(BaseModel):
     username: str
     host_key: str = ""                # pinned OpenSSH public host key
     enabled: bool = True
-    agent_kind: Literal["claude", "hermes"] = "claude"   # what runs in its tmux sessions
+    native: bool = False
+    agent_kind: AgentKind = "claude"   # what runs in its tmux sessions
     list_tmux: bool = True            # list its tmux sessions as connections
     reply_timeout: int = Field(default=600, ge=30, le=7200)   # tmux sessions can work for a while
     # agents telerouter runs may start new tmux sessions with a fresh agent here (MCP new_session)
@@ -367,6 +368,7 @@ class Agent(BaseModel):
     id: str = Field(default_factory=new_id)
     name: str = "Jarvis"              # how it introduces itself on calls
     kind: AgentKind = "claude"
+    native: bool = False
     enabled: bool = True
     autostart: bool = True
     machine_id: str = ""              # the Machine it runs on (host/port/user/key are copied from it)
@@ -376,7 +378,7 @@ class Agent(BaseModel):
     host_key: str = ""                # pinned OpenSSH public host key ("ssh-ed25519 AAAA...")
     workdir: str = "~"
     tmux_session: str = ""
-    model: str = "claude-sonnet-5-5"
+    model: str = Field(default_factory=lambda data: "claude-sonnet-5-5" if data.get("kind") == "claude" else "")
     effort: Literal["low", "medium", "high", "xhigh", "max", ""] = "medium"
     permission_mode: Literal["default", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"] = "auto"
     hermes_provider: str = ""

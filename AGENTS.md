@@ -61,7 +61,10 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - Gmail tools (0.21) live in `gmail.define_tools()`, not in `McpServer._define()` itself (the call to it sits at the
   end of `_define`); their scope is `gmail:<perm>` and visibility comes from `McpToken.gmail` (per account), never
   from `scopes`. Raise `GmailError` there; never put a refresh/access token into an error text or log line.
-- New agent kinds: a `Driver` subclass in `agents/drivers.py` (files, launch script, prompt text,
+- Native providers share agents/native.py through AgentRuntime and MachineRuntime. Keep request text
+  and credentials out of argv and errors. Never replay a disconnected turn. Test correlation, cancellation,
+  history replay and machine session ownership in tests/test_native.py. Codex always uses native mode.
+- Legacy terminal agent kinds: a `Driver` subclass in `agents/drivers.py` (files, launch script, prompt text,
   start-up dialogs) and event matching in `AgentRuntime._on_event`.
 - Classroom tools (0.27) live in `classroom.define_tools()` (registered right after Gmail's), scope `classroom`, visibility
   from `McpToken.classroom` (account ids), never from `scopes`. The Google API side is read-only on purpose: only `*.readonly` scopes (+

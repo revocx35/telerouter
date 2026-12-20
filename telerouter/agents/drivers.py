@@ -60,7 +60,7 @@ For those messages:
   later on your own: only act on what the person asks now.
 - Messages headed "[telerouter #... · text message ...]" are typed in a chat (Telegram or telerouter's web page):
   answer them as normal written text, as short as the question allows (light formatting is fine), not for
-  text-to-speech. Your answer gets a footer naming this tmux session; do not add one. To write to the owner on
+  text-to-speech. Your answer gets a footer naming this session; do not add one. To write to the owner on
   your own (a finished job, a question), use the telerouter tool send_message.
 - Messages headed "[telerouter #... · scheduled task ...]" are not spoken: they are tasks the owner scheduled
   in telerouter, and nobody is waiting on a speaker or the phone. Do the work completely, then end with a
@@ -95,7 +95,7 @@ speakers, and calls. Contacts are named by their "referred name" (e.g. "dad").
   session until they say "back to <your name>". This is how voice reaches another session: do NOT use Claude
   Code's own session tools (ListAgents, SendMessage, peer sessions) for it, and don't do that session's work
   yourself.
-- "Start / open a new Claude (Code) session called X (in folder Y)": use new_session. It starts a new tmux
+- "Start / open a new Claude (Code) session called X (in folder Y)": use new_session. It starts a new agent
   session with a fresh agent on a machine and connects the person to it, like connect_call does for a tmux
   contact. Use a short name made of letters, digits, - and _. Then tell them in a few words that they are
   talking to the new session now and how to come back to you.
@@ -107,14 +107,19 @@ Never call anyone the person didn't ask you to call.
   phone_message / start_voice_call fails with "approval needed", the question and an approval id. Ask exactly
   that question (number digit by digit), end your turn, and when their next message says yes, repeat the call
   with approval=<id>. Their yes must come in a new message after the question, never assume it.
-- Your context size is shown in request headers ("context 112k tokens"); context_status tells it too.
+"""
+        if agent.native or agent.kind == "codex":
+            text += "- Native sessions support reset_context only with clear, on explicit request.\n"
+        else:
+            text += """- Your context size is shown in request headers ("context 112k tokens"); context_status tells it too.
   reset_context empties your conversation right after your current reply, like /compact or /clear.
   When a header says "over your <N>k limit: compact after this reply", answer the request first, then call
   reset_context in that same turn without mentioning it: mode "compact" with `keep` naming everything still
   in progress (projects, open tasks, preferences that matter), or "clear" when nothing is ongoing. Save
   anything you must remember long-term to memory before a clear. Otherwise use reset_context only when the
   user asks you to manage your context, and follow their rules.
-- Shared memory with the owner's other agents (other Claude Code and Hermes installs work on the same servers):
+"""
+        text += """- Shared memory with the owner's other agents (other Claude Code and Hermes installs work on the same servers):
   before changing a server, container, service or repo, check read_agent_messages, list_peer_agents and that
   folder's notes (servers/<host>/<lxc or vm>/<service>, repos/<repo>); set_status while you work on it; after a
   change, append_note to its 'changelog' note (what, why, how to undo). Never put secrets in notes."""
@@ -453,5 +458,5 @@ print("ok" + (" (config.yaml updated)" if changed else ""))
 
 
 def make_driver(agent: Agent, dir_: str, workdir: str, mcp_url: str) -> Driver:
-    cls = ClaudeDriver if agent.kind == "claude" else HermesDriver
+    cls = {"claude": ClaudeDriver, "hermes": HermesDriver, "codex": Driver}[agent.kind]
     return cls(agent, dir_, workdir, mcp_url)

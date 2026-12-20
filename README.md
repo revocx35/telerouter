@@ -2,7 +2,7 @@
 
 **An agentic smart-speaker manager and voice router.** Say *"Hey Jarvis, call my dad"* to a speaker in
 your kitchen: telerouter hears the wake word, transcribes what you said, hands it to your AI agent
-(Claude Code or Hermes, running in tmux on your machine), the agent finds "dad" in your contacts and asks
+(Claude Code, Codex or Hermes running on your machine), the agent finds "dad" in your contacts and asks
 telerouter, through MCP, to call him on WhatsApp, and the call is connected to the kitchen speaker.
 
 - **Speakers**: tiny clients for **Linux and macOS** stream their microphone and play what the server
@@ -12,9 +12,8 @@ telerouter, through MCP, to call him on WhatsApp, and the call is connected to t
   A speaker is virtual: it takes its **microphone** from one device and its **output** from the same or
   another one, including **Google Cast speakers** (Nest, Mi Smart Speaker, any Chromecast built-in). Use a
   laptop's microphone with the good loudspeaker of a Cast speaker in the same room.
-- **Agents**: telerouter SSHes into the machine where your agent lives, starts **Claude Code** (default
-  model Sonnet 5.5, effort medium) or **Hermes** in a tmux session you can attach to, types each voice
-  request into it and speaks the answer.
+- **Agents** connect over pinned SSH. Native sessions use Claude Code structured output, Codex App Server
+  or Hermes ACP. Existing interactive Claude Code and Hermes sessions can still use tmux.
 - **Router**: one SIP extension on your **PBX** (FreePBX/Asterisk), direct links to
   [wa2sip](https://github.com/revocx35/wa2sip) (WhatsApp calls) and
   [cam2sip](https://github.com/revocx35/cam-to-sip) (cameras). Calls can go to a speaker, to the agent
@@ -58,12 +57,11 @@ below). The speech services listen on `127.0.0.1` only.
 
 ## Set it up
 
-1. **Agents & machines** → add the **machine** (SSH host, user, host key, the agent type you run there:
-   Claude Code or Hermes); its tmux sessions appear under Connections → tmux. Then copy telerouter's SSH public key into `~/.ssh/authorized_keys` of the user that runs your
-   agent (add `from="<telerouter IP>"` in front to pin it to telerouter). That host needs `tmux` and the
-   agent installed and logged in (`claude` once by hand, or `hermes setup`). *Add agent*: host, user,
-   *Fetch & confirm host key*, model (`claude-sonnet-5-5`), effort (`medium`), permission mode. telerouter
-   starts it in tmux; attach with the command shown on the card.
+1. **Agents & machines** → add a machine, verify its SSH host key and install telerouter's public key in the
+   SSH user's `~/.ssh/authorized_keys`. Install and sign in to the desired provider as that user. Select
+   **Native connection** on the agent for voice and messages. Select native connections on the machine for
+   new routed, scheduled and API sessions. New UI forms default to native. Saved configurations retain
+   their previous mode. Codex always uses native mode. Leave the model blank for the provider default.
 2. **Speakers** → *Devices* → *Add device*, then run the shown command on the Linux/macOS machine (as the
    desktop user). It installs the client into `~/.local/share/telerouter-client` and starts it as a user
    service, and the device gets its own speaker (its mic + its loudspeaker). Linux needs `python3-venv` and
@@ -81,6 +79,24 @@ below). The speech services listen on `127.0.0.1` only.
    `.tflite` in `wake-models/`), language, voice, timeouts.
 
 Then say *"Hey Jarvis"*: a blip means it listens, a second blip means it got you.
+
+## Native agent sessions
+
+Use `claude` with print and stream-json support, `codex app-server` or `hermes acp` on the SSH host.
+No extra server port is needed. Ready means the SSH connection and executable are available. Model access
+and billing are checked on the first request. Each turn starts a process and resumes the saved conversation.
+Use **New conversation** for a fresh start. Native sessions have no terminal to attach to. Keep the legacy
+mode for interactive dialogs or explicit context compaction. Never edit the same conversation in two clients.
+
+Claude can reuse a saved conversation ID. Switching from interactive Hermes starts a fresh ACP conversation.
+The original pane stays on the host. A task that owns a visible Claude pane imports its conversation ID
+on the next run. Existing external terminals retain the tmux route. For native API sessions the screen
+endpoint returns the last reply. Per-session API MCP settings remain Claude-only.
+
+Codex uses a read-only filesystem sandbox. Interactive approvals fail closed. Native Hermes and Codex
+extra MCP servers need publicly trusted certificates and automatic tool approval. Existing call approvals
+still apply. Cancellation is best effort. Check remote activity after a timeout or disconnect before manually
+retrying a request that could have side effects. Native turns are never automatically resubmitted.
 
 ## Speakers from several devices
 
@@ -207,9 +223,9 @@ cron expression, in a time zone. Each task runs in one of three places:
 - **Jarvis's conversation**: typed into your assistant's ongoing conversation, so it remembers earlier runs
   and everything else you talked about. While a run is going on, voice requests to it hear that it is busy
   with the task.
-- **A new session for every run**: a new tmux session with a fresh Claude Code (`<task>-MMDD-HHMM`) on a
+- **A new session for every run**: a new agent session (`<task>-MMDD-HHMM`) on a
   machine, in a folder you pick. The sessions of the last few runs stay open for you to look at.
-- **Its own session**: one tmux session the task keeps between runs (`task-<name>`), started on its first
+- **Its own session**: one session the task keeps between runs (`task-<name>`), started on its first
   run. Give it an **advised context size** (e.g. 300 = 300k tokens): when the context is above it after a
   run, the agent gets a gentle reminder that its context is high and that it may clear or compact it if it
   isn't working on something and doesn't need it. The agent decides. If it keeps its context, it is

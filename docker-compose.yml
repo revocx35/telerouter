@@ -1,3 +1,4 @@
+# Native Claude Code, Codex and Hermes run on SSH hosts. Select the connection in Agents & machines.
 # telerouter: agentic smart-speaker manager and voice router.
 # Use Integrations in the admin UI for service setup and MCP access for token permissions.
 # docker compose up -d   then open https://<this host>:8443 (setup code: docker logs telerouter 2>&1 | grep 'setup code')

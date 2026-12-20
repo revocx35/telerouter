@@ -169,7 +169,19 @@ class MachineRuntime:
         self._procs: dict[int, tuple[int, str]] = {}
         self._procs_at = 0.0
         self._bg: set[asyncio.Task] = set()
+        self.managed = {}
         self._models: tuple[float, list[str]] = (0.0, [])
+
+    @property
+    def registry(self):
+        import hashlib
+        m = self.machine
+        key = hashlib.sha256(json.dumps([m.id, m.host_key, m.username]).encode()).hexdigest()
+        return self.engine.store.dir / ("sessions-" + key + ".json")
+
+    def _save_sessions(self):
+        from ..store import write_private
+        write_private(self.registry, json.dumps(self.managed))
 
     def start(self) -> None:
         if not self._task:
@@ -199,10 +211,14 @@ class MachineRuntime:
                 self.state, self.error = "connecting", ""
                 self.conn = await ssh.connect(m.host, m.port, m.username, self.engine.ssh_keys, m.host_key)
                 self.home = (await self._sh('printf %s "$HOME"')).strip()
+                if self.registry.exists():
+                    self.managed = json.loads(self.registry.read_text())
                 self.state = "ready"
                 backoff = 5.0
                 while True:
-                    if m.list_tmux:
+                    if self.conn.is_closed():
+                        raise AgentError("SSH disconnected")
+                    if self.machine.list_tmux or self.managed or self.sessions:
                         await self.list_sessions()
                     self._refresh.clear()
                     with contextlib.suppress(TimeoutError):
@@ -248,13 +264,17 @@ class MachineRuntime:
         # printable separator: without a terminal tmux turns control characters (tabs) into "_"
         out = await self._sh(self._tmux("list-sessions", "-F",
                                         "#{session_name}|~|#{pane_current_command}|~|#{pane_current_path}")
-                             + " 2>/dev/null")
+                             + " 2>/dev/null") if self.machine.list_tmux else ""
         found = []
         for line in out.splitlines():
             parts = line.split("|~|")
             if len(parts) != 3 or not SESSION_RE.match(parts[0]) or parts[0].startswith(INTERNAL_PREFIX):
                 continue
             found.append({"name": parts[0], "command": parts[1], "path": parts[2]})
+        found = [item for item in found if item["name"] not in self.managed]
+        for name, record in self.managed.items():
+            if not record["api"]:
+                found.append({"name": name, "command": record["kind"], "path": record["path"]})
         self.sessions = found
         self.engine.merge_tmux_sessions(self.machine, found)
         return found
@@ -348,7 +368,7 @@ class MachineRuntime:
             raise AgentError("the folder must be a plain path (letters, digits, _ . / - and spaces)")
         if self.state != "ready":
             raise AgentError(f"{m.name} is not reachable ({self.state}{': ' + self.error if self.error else ''})")
-        if any(x["name"] == name for x in await self.tmux_list()):
+        if name in self.managed or any(x["name"] == name for x in await self.tmux_list()):
             raise AgentError(f"a session called {name} already exists on {m.name}")
         kind = m.agent_kind if run == "agent" else run
         if kind == "shell":
@@ -403,6 +423,8 @@ class MachineRuntime:
         mcp.json and extra-ca.pem for this session only (Claude Code). `model` (Sessions API, scheduled tasks)
         overrides the machine's new-session model. `resume` (Claude Code): a conversation id to continue."""
         m = self.machine
+        if m.agent_kind == "codex":
+            return "codex" + (" --model " + ssh.q(model) if model else "")
         if m.agent_kind == "hermes":     # only an explicit request: the machine's model field has always been Claude's
             if not model:
                 return "hermes"
@@ -443,8 +465,22 @@ class MachineRuntime:
             raise AgentError("the folder must be a plain path (letters, digits, _ . / - and spaces)")
         if self.state != "ready":
             raise AgentError(f"{m.name} is not reachable ({self.state}{': ' + self.error if self.error else ''})")
-        if any(x["name"] == name for x in await self.list_sessions()):
+        if name in self.managed or any(x["name"] == name for x in await self.list_sessions()):
             raise AgentError(f"a session called {name} already exists on {m.name}")
+        if m.native or m.agent_kind == "codex":
+            path = ssh.remote_path(self.home, workdir)
+            if not path.startswith("/"):
+                path = self.home + "/" + path
+            if await self._sh("mkdir -p -- " + ssh.q(path) + " && printf ok") != "ok":
+                raise AgentError("could not prepare the session folder")
+            if name in self.managed:
+                raise AgentError("session already exists")
+            self.managed[name] = {"kind": m.agent_kind, "path": path, "api": by_api,
+                                  "files": files_dir, "sid": resume, "model": model}
+            self._save_sessions()
+            if not by_api:
+                await self.list_sessions()
+            return {"name": name, "command": m.agent_kind, "path": path}
         rest = workdir[1:].lstrip("/") if workdir.startswith("~") else ""
         target = ('"$HOME"' + (f"/{ssh.q(rest)}" if rest else "")) if workdir.startswith("~") else ssh.q(workdir)
         inner = (f'{_paths()}; {self.launch_command(name, files_dir, model, resume)}; echo; echo "the agent exited"; '
@@ -509,14 +545,33 @@ class MachineRuntime:
 
     # -- talking to a session ------------------------------------------------------------------------
     async def has_session(self, session: str) -> bool:
-        return any(x["name"] == session for x in await self.list_sessions())
+        return session in self.managed or any(x["name"] == session for x in await self.list_sessions())
 
     async def kill_session(self, session: str) -> None:
         if not SESSION_RE.match(session) or session.startswith(INTERNAL_PREFIX):
             raise AgentError("invalid session name")
+        if session in self.managed:
+            del self.managed[session]
+            self._save_sessions()
+            self.refresh()
+            return
         await self._sh(self._tmux("kill-session", "-t", "=" + session) + " 2>/dev/null")
         log.info("[%s] closed the tmux session %s", self.machine.name, session)
         self.refresh()
+
+    async def adopt_task(self, name, model):
+        """Import only a scheduler-owned, existing Claude session, without typing into its terminal."""
+        if not self.machine.native or self.machine.agent_kind != "claude" or name in self.managed:
+            return
+        item = next((s for s in await self.list_sessions() if s["name"] == name), None)
+        if not item:
+            return
+        transcript = await self.claude_transcript(name)
+        if not transcript:
+            raise AgentError("cannot identify the kept Claude conversation")
+        self.managed[name] = {"kind": "claude", "path": item["path"], "api": False,
+                              "files": "", "model": model, "sid": os.path.basename(transcript)[:-6]}
+        self._save_sessions()
 
     async def switch_model(self, session: str, workdir: str, model: str) -> str:
         """Put the agent in an existing session on `model` ("" = the default), keeping its conversation; returns
@@ -525,6 +580,10 @@ class MachineRuntime:
         so the session is restarted with `--resume <conversation> --model <m>` instead."""
         if not SESSION_RE.match(session) or not MODEL_RE.match(model) or model.startswith("-"):
             raise AgentError("invalid session or model name")
+        if session in self.managed:
+            self.managed[session]["model"] = model
+            self._save_sessions()
+            return "native model updated"
         if self.machine.agent_kind == "hermes":
             provider, target = split_provider(model) if model else await self.hermes_default_model()
             if not target:
@@ -561,6 +620,8 @@ class MachineRuntime:
     async def list_models(self) -> list[str]:
         """Model names to offer for new sessions: Claude Code's from CLAUDE_MODELS, Hermes' from its own cached
         provider lists ("provider:model"). Cached for 10 minutes; [] when Hermes' list cannot be read."""
+        if self.machine.agent_kind == "codex":
+            return []
         if self.machine.agent_kind != "hermes":
             return list(CLAUDE_MODELS)
         at, cached = self._models
@@ -589,6 +650,8 @@ class MachineRuntime:
         """Context size of the agent's conversation in `session` after its last turn (None: unknown).
         Claude Code: the transcript's last usage. Hermes: its status bar (its hooks and session DB carry
         only cumulative token counts)."""
+        if session in self.managed:
+            return self.managed[session].get("tokens") or None
         if self.machine.agent_kind == "hermes":
             await asyncio.sleep(1)                      # the bar redraws just after the turn's hook
             return hermes_context_size(await self._sh(self._tmux("capture-pane", "-p", "-t", f"={session}:"),
@@ -600,6 +663,12 @@ class MachineRuntime:
 
     async def reset_context(self, session: str, mode: str, keep: str = "") -> None:
         """Type /clear or /compact (Hermes: /new or /compress) into an idle agent session."""
+        if session in self.managed:
+            if mode != "clear":
+                raise AgentError("native session compaction is unavailable")
+            self.managed[session].update(sid="", tokens=0)
+            self._save_sessions()
+            return
         keys = (hermes_reset_keys(mode, keep) if self.machine.agent_kind == "hermes"
                 else claude_reset_keys(mode, keep))
         if not keys or not SESSION_RE.match(session):
@@ -633,6 +702,22 @@ class MachineRuntime:
                 prompt = (f"[telerouter #{nonce} · {label}: spoken request, answer in a few plain sentences for "
                           f"text-to-speech, no markdown] {' '.join(text.split())}")
             timeout = timeout or self.machine.reply_timeout
+            if session in self.managed:
+                from .native import Session
+                record = self.managed[session]
+                def remember(sid):
+                    record["sid"] = sid
+                    self._save_sessions()
+                turn = Session(record["kind"], record["path"], remember, sid=record["sid"],
+                               files=record["files"], model=record["model"] or (
+                                   self.machine.new_session_model if record["kind"] != "hermes" else ""),
+                               permissions=self.machine.new_session_permission_mode)
+                answer = await turn.ask(self.conn, prompt, timeout)
+                record["tokens"] = turn.tokens
+                self._save_sessions()
+                return answer
+            if self.machine.agent_kind == "codex":
+                raise AgentError("only native Codex sessions accept messages")
             if self.machine.agent_kind == "claude":
                 return await self._ask_claude(session, prompt, nonce, timeout)
             events = await self._hermes_events()

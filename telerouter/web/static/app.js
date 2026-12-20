@@ -806,7 +806,7 @@ const PERMS = [["auto", "auto (classifier decides)"], ["default", "default (asks
 async function agents(main) {
   const [data, mdata] = await Promise.all([api("GET", "/api/agents"), api("GET", "/api/machines")]);
   data.machines = mdata.machines;
-  const kindName = k => k === "hermes" ? "Hermes" : "Claude Code";
+  const kindName = k => KIND_LABEL[k] || k;
   const machinesCard = el("div", { class: "card" }, el("div", { class: "row" }, el("h2", {}, "Machines"), el("span", { class: "spacer" }),
       el("button", { onclick: () => machineForm(null, mdata) }, "Add machine")),
     el("p", { class: "hint" }, "Hosts telerouter reaches over SSH. Agents (like Jarvis) run on a machine, and the machine's other tmux sessions show up under Connections → tmux, so you can say \"connect me to the wa_logger tmux\" and talk to the agent in it. Pick the agent type you run there."),
@@ -824,7 +824,7 @@ async function agents(main) {
     el("details", { class: "card", open: !mdata.machines.length }, el("summary", {}, "SSH setup and public key"),
       el("p", { class: "hint" }, "telerouter logs in over SSH with its own key, starts the agent (Claude Code or Hermes) inside a tmux session you can attach to, types each voice request into it and reads the answer through the agent's hooks. The agent gets telerouter's MCP tools through an SSH reverse tunnel (127.0.0.1 on the agent host). Add this public key to ~/.ssh/authorized_keys of the user on each machine:"),
       copyBox(data.ssh_public_key),
-      el("p", { class: "hint" }, "The host needs tmux and the agent itself installed and logged in (claude: run it once yourself; hermes: hermes setup).")),
+      el("p", { class: "hint" }, "Install and sign in to the agent on its SSH host. Native sessions use structured messages. Only terminal sessions need tmux.")),
     machinesCard,
     el("div", { class: "row" }, el("button", { class: "primary", onclick: () => mdata.machines.length ? agentForm(null, data) : toast("Add the machine first", true) }, "Add agent"),
       data.agents.length > 1 ? el("label", { class: "chk" }, "Default agent:", sel("default", data.default_agent_id, data.agents.map(a => [a.id, a.name]))) : ""),
@@ -838,22 +838,22 @@ async function agents(main) {
     const askIn = inp("ask", "", { placeholder: "Type a test request…" });
     const askOut = el("div", { class: "muted" });
     const card = el("div", { class: "card" },
-      el("div", { class: "row" }, stateDot(rt ? rt.state : "stopped"), el("h2", {}, a.name), el("span", { class: "chip" }, a.kind === "claude" ? "Claude Code" : "Hermes"),
+      el("div", { class: "row" }, stateDot(rt ? rt.state : "stopped"), el("h2", {}, a.name), el("span", { class: "chip" }, kindName(a.kind)),
         el("span", { class: "chip" }, rt ? rt.state : (a.enabled ? "host key not confirmed" : "disabled")), cfgId(a), el("span", { class: "spacer" }),
         el("button", { onclick: () => agentForm(a, data) }, "Edit")),
       rt && rt.error ? el("p", { class: "err" }, rt.error) : null,
       (a.mcp_servers || []).length ? el("p", { class: "hint" }, "Extra MCP: ", a.mcp_servers.map(s => s.name + (s.enabled ? "" : " (off)")).join(", ")) : null,
-      el("p", { class: "hint" }, `${(data.machines.find(m => m.id === a.machine_id) || { name: a.host }).name} · ${a.workdir} · tmux ${a.tmux_session || "telerouter-" + a.id}`,
+      el("p", { class: "hint" }, `${(data.machines.find(m => m.id === a.machine_id) || { name: a.host }).name} · ${a.workdir} · ${a.native || a.kind === "codex" ? "native" : "tmux " + (a.tmux_session || "telerouter-" + a.id)}`,
         a.kind === "claude" ? ` · model ${a.model || "default"} · effort ${a.effort || "default"} · permissions ${a.permission_mode}` : ` · model ${a.model || "default"}`),
-      rt ? copyBox(rt.attach) : null,
+      rt?.attach ? copyBox(rt.attach) : null,
       el("div", { class: "row" },
         el("button", { disabled: !rt, onclick: () => act(() => api("POST", `/api/agents/${a.id}/restart`), "Restarting the session…") }, "Start / restart session"),
         el("button", { disabled: !rt, onclick: () => act(() => api("POST", `/api/agents/${a.id}/stop`), "Stopped") }, "Stop session"),
-        el("button", { disabled: !rt, onclick: () => { if (confirm(`Start a fresh conversation? The old one stays in ${a.kind === "claude" ? "Claude Code" : "Hermes"}'s history.`)) act(() => api("POST", `/api/agents/${a.id}/new-conversation`), "New conversation"); } }, "New conversation"),
-        el("button", { disabled: !rt, onclick: async () => { screen.hidden = false; screen.textContent = (await act(() => api("GET", `/api/agents/${a.id}/screen`))).screen || "(empty)"; } }, "Show terminal"),
-        el("a", { class: "button small", href: `#/tmux/${encodeURIComponent(a.machine_id)}/${encodeURIComponent(a.tmux_session || "telerouter-" + a.id)}` }, "Open in tmux"),
+        el("button", { disabled: !rt, onclick: () => { if (confirm(`Start a fresh conversation? The old one stays in ${kindName(a.kind)}'s history.`)) act(() => api("POST", `/api/agents/${a.id}/new-conversation`), "New conversation"); } }, "New conversation"),
+        rt?.attach ? el("button", { disabled: !rt, onclick: async () => { screen.hidden = false; screen.textContent = (await act(() => api("GET", `/api/agents/${a.id}/screen`))).screen || "(empty)"; } }, "Show terminal") : null,
+        rt?.attach ? el("a", { class: "button small", href: `#/tmux/${encodeURIComponent(a.machine_id)}/${encodeURIComponent(a.tmux_session || "telerouter-" + a.id)}` }, "Open in tmux") : null,
         el("span", { class: "spacer" }),
-        el("button", { class: "danger", onclick: async () => { if (confirm(`Remove ${a.name}? Its tmux session is closed.`)) { await act(() => api("DELETE", `/api/agents/${a.id}`), "Removed"); route(); } } }, "Remove")),
+        el("button", { class: "danger", onclick: async () => { if (confirm(`Remove ${a.name}?`)) { await act(() => api("DELETE", `/api/agents/${a.id}`), "Removed"); route(); } } }, "Remove")),
       screen,
       el("form", { class: "row", onsubmit: async e => {
         e.preventDefault(); if (!askIn.value.trim()) return;
@@ -897,7 +897,7 @@ function cfgId(a) { return el("span", { class: "muted mono" }, a.id); }
 
 function machineForm(m, mdata) {
   const isNew = !m;
-  m = m || { name: "", host: "", port: 22, username: "root", host_key: "", enabled: true, agent_kind: "claude", list_tmux: true, reply_timeout: 600,
+  m = m || { name: "", host: "", port: 22, username: "root", host_key: "", enabled: true, agent_kind: "claude", native: true, list_tmux: false, reply_timeout: 600,
     allow_new_sessions: false, allow_api_sessions: false, new_session_model: "", new_session_permission_mode: "auto" };
   let hostKey = m.host_key;
   const fp = el("div", { class: "hint" }, m.host_key ? `Host key confirmed: ${m.host_key_fingerprint}` : "Host key not confirmed yet.");
@@ -907,11 +907,11 @@ function machineForm(m, mdata) {
       field("SSH host", inp("host", m.host, { placeholder: "192.168.1.20" })),
       field("SSH port", num("port", m.port)),
       field("SSH user", inp("username", m.username)),
-      field("Agent type in its tmux sessions", sel("agent_kind", m.agent_kind, [["claude", "Claude Code"], ["hermes", "Hermes Agent"]])),
+      field("Default session provider", sel("agent_kind", m.agent_kind, [["claude", "Claude Code"], ["hermes", "Hermes Agent"], ["codex", "Codex"]])),
       field("Wait for a session's answer (s)", num("reply_timeout", m.reply_timeout))),
-    el("div", { class: "row" }, chk("enabled", m.enabled, "Enabled"), chk("list_tmux", m.list_tmux, "List its tmux sessions under Connections")),
+    el("div", { class: "row" }, chk("enabled", m.enabled, "Enabled"), chk("native", m.native, "Use native connections for new sessions (always on for Codex)"), chk("list_tmux", m.list_tmux, "List its tmux sessions under Connections")),
     el("h3", {}, "New sessions"),
-    el("div", { class: "row" }, chk("allow_new_sessions", m.allow_new_sessions, "Agents may start new tmux sessions here (\"start a new Claude session called pokerbot\")")),
+    el("div", { class: "row" }, chk("allow_new_sessions", m.allow_new_sessions, "Agents may start new sessions here (\"start a new Claude session called pokerbot\")")),
     el("div", { class: "row" }, chk("allow_api_sessions", m.allow_api_sessions, "Apps may start agent sessions here (Sessions API: MCP tokens with the \"start agent sessions\" scope)")),
     el("div", { class: "form2" },
       field("Model of new sessions", inp("new_session_model", m.new_session_model, { placeholder: "agent default" })),
@@ -938,23 +938,24 @@ function machineForm(m, mdata) {
 function agentForm(a, data) {
   const isNew = !a;
   a = a || { name: "Jarvis", kind: (data.machines[0] || {}).agent_kind || "claude", machine_id: (data.machines[0] || {}).id || "", workdir: "~",
-    tmux_session: "", model: "claude-sonnet-5-5", effort: "medium", permission_mode: "auto", hermes_provider: "", extra_instructions: "",
+    native: true, tmux_session: "", model: "", effort: "medium", permission_mode: "auto", hermes_provider: "", extra_instructions: "",
     mcp_remote_port: 47801, reply_timeout: 300, context_limit_k: 200, enabled: true, autostart: true };
   const servers = el("div", {}, (a.mcp_servers || []).map(serverRow));
   const f = el("div", {},
     el("div", { class: "form2" },
       field("Name (how it introduces itself)", inp("name", a.name)),
-      field("Agent", sel("kind", a.kind, [["claude", "Claude Code"], ["hermes", "Hermes Agent"]])),
+      field("Agent", sel("kind", a.kind, [["claude", "Claude Code"], ["hermes", "Hermes Agent"], ["codex", "Codex"]])),
       field("Machine", sel("machine_id", a.machine_id, data.machines.map(m => [m.id, `${m.name} (${m.username}@${m.host})`]))),
       field("Working directory", inp("workdir", a.workdir)),
-      field("Model", inp("model", a.model), "Claude Code: e.g. claude-sonnet-5-5, sonnet, opus. Hermes: provider model name."),
+      field("Model", inp("model", a.model), "Leave blank for the provider default. Codex uses a read-only sandbox."),
       field("Effort (Claude Code)", sel("effort", a.effort, [["", "default"], ...EFFORTS])),
-      field("Permission mode", sel("permission_mode", a.permission_mode, PERMS), "Voice requests can't answer permission prompts: you'll hear 'needs you at the terminal'."),
+      field("Permission mode", sel("permission_mode", a.permission_mode, PERMS), "Claude Code only. Native sessions cannot answer interactive permission prompts."),
       field("Hermes provider (optional)", inp("hermes_provider", a.hermes_provider)),
-      field("tmux session name", inp("tmux_session", a.tmux_session, { placeholder: "telerouter-<id>" })),
+      chk("native", a.native || a.kind === "codex", "Native connection (required for Codex)"),
+      field("Legacy tmux session name", inp("tmux_session", a.tmux_session, { placeholder: "telerouter-<id>" })),
       field("MCP tunnel port on the agent host", num("mcp_remote_port", a.mcp_remote_port)),
       field("Answer timeout (s)", num("reply_timeout", a.reply_timeout)),
-      field("Context limit (k tokens)", num("context_limit_k", a.context_limit_k ?? 200, { min: 0, max: 2000 }), "Above it the agent compacts its own conversation after its reply. 200 = 200k tokens; 0 = off.")),
+      field("Context limit (k tokens)", num("context_limit_k", a.context_limit_k ?? 200, { min: 0, max: 2000 }), "Legacy sessions only. Above it the agent is asked to compact after its reply. 200 = 200k tokens; 0 = off.")),
     field("Extra instructions for voice requests", el("textarea", { name: "extra_instructions" }, a.extra_instructions)),
     el("h3", {}, "Extra MCP servers"),
     el("p", { class: "hint" }, "Other tools the agent gets, e.g. Home Assistant (Settings → Devices & services → add \"Model Context Protocol Server\", then a long-lived access token from your HA profile). HTTPS only; the token is sent as a Bearer header and is never shown again."),
@@ -1355,11 +1356,11 @@ async function tasksPage(main) {
         el("span", { class: "chip" }, t.where), t.target === "task_session" && t.context_limit_k ? el("span", { class: "chip" }, `advised context ${t.context_limit_k}k`) : "",
         t.target !== "agent" && t.model ? el("span", { class: "chip" }, `model ${t.model}`) : "",
         t.enabled ? "" : el("span", { class: "chip warn" }, "off"), el("span", { class: "spacer" }),
-        t.running ? el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/stop`), "Stopped"); load(); } }, "Stop run")
+        t.running ? el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/stop`), "Stop requested"); load(); } }, "Stop run")
           : el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/run`), "Started"); load(); } }, "Run now"),
         el("button", { onclick: () => taskForm(t) }, "Edit"),
         el("button", { onclick: async () => { await act(() => api("PUT", `/api/tasks/${t.id}`, { enabled: !t.enabled }), t.enabled ? "Turned off" : "Turned on"); load(); } }, t.enabled ? "Turn off" : "Turn on"),
-        el("button", { class: "danger", onclick: async () => { if (confirm(`Remove the task ${t.name}? Its tmux sessions stay open.`)) { await act(() => api("DELETE", `/api/tasks/${t.id}`), "Removed"); load(); } } }, "Remove")),
+        el("button", { class: "danger", onclick: async () => { if (confirm(`Remove the task ${t.name}? Its sessions stay available.`)) { await act(() => api("DELETE", `/api/tasks/${t.id}`), "Removed"); load(); } } }, "Remove")),
       el("p", { class: "hint" }, t.running ? "Running now. " : "", t.next ? `Next run: ${t.next_local}${t.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " (" + t.timezone + ")" : ""}` : "No next run.",
         t.sessions.length && t.target !== "agent" ? ` · sessions: ${t.sessions.join(", ")}` : ""),
       el("p", { class: "muted" }, t.prompt.length > 240 ? t.prompt.slice(0, 240) + "…" : t.prompt),
@@ -1423,11 +1424,11 @@ async function tasksPage(main) {
       ownBox.classList.toggle("hidden", target.value !== "task_session");
       const m = data.machines.find(x => x.id === $("[name=machine_id]", sessBox).value);
       const hermes = m && m.agent_kind === "hermes";
-      picker.input.placeholder = hermes ? "Hermes' default" : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
-      modelHint.textContent = hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
+      picker.input.placeholder = m?.agent_kind === "codex" ? "Codex default" : hermes ? "Hermes' default" : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
+      modelHint.textContent = m?.agent_kind === "codex" ? "Enter a Codex model or leave blank." : hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
         : "Click to see all models, or type part of a name (e.g. \"opus 5\"). Empty = the machine's model for new sessions. A kept session restarts on the new model and resumes its conversation.";
       if (m) loadModels(m);
-      machineHint.textContent = m ? `Sessions run ${hermes ? "Hermes" : "Claude Code"} as the machine's SSH user, with its settings for new sessions (model ${m.new_session_model || "default"} unless the task picks one, permission mode ${m.new_session_permission_mode}; edit them under Agents & machines). Nobody can answer a permission prompt during a run, so use a mode that doesn't ask.${m.agent_kind === "hermes" ? " Hermes shows its context size only in panes at least 76 columns wide." : ""}` : "Add a machine under Agents & machines first.";
+      machineHint.textContent = m ? `Sessions run ${KIND_LABEL[m.agent_kind]} as the machine's SSH user, with its settings for new sessions (model ${m.new_session_model || "default"} unless the task picks one, permission mode ${m.new_session_permission_mode}; edit them under Agents & machines). Nobody can answer a permission prompt during a run, so use a mode that doesn't ask.${m.agent_kind === "hermes" ? " Hermes shows its context size only in panes at least 76 columns wide." : ""}` : "Add a machine under Agents & machines first.";
       for (const [v, b] of [["daily", dailyBox], ["interval", intervalBox], ["once", onceBox], ["cron", cronBox]]) b.classList.toggle("hidden", kind.value !== v);
     }
     const f = el("div", {},
@@ -1457,7 +1458,7 @@ async function tasksPage(main) {
   }
   main.replaceChildren(el("h1", {}, "Scheduled tasks"),
     el("div", { class: "card" },
-      el("p", { class: "hint" }, "A scheduled task types its instructions into an agent at the times you pick and keeps the answer below. It runs in one of three places: the ongoing conversation of your assistant, a new tmux session for every run (a fresh start each time), or a tmux session of its own that it keeps between runs (it remembers earlier runs; you can give it an advised context size). Sessions show up under Connections → tmux, so you can attach or talk to them. Tasks run during quiet hours too, but quiet hours still block their calls."),
+      el("p", { class: "hint" }, "A scheduled task sends its instructions to an agent at the times you pick and keeps the answer below. It runs in one of three places: the ongoing conversation of your assistant, a new session for every run (a fresh start each time), or a session of its own that it keeps between runs (it remembers earlier runs; you can give it an advised context size). Find sessions under Connections. Only terminal sessions support attaching. Tasks run during quiet hours too, but quiet hours still block their calls."),
       el("div", { class: "row" }, el("button", { class: "primary", onclick: () => taskForm(null) }, "New task"))),
     list);
   await load();

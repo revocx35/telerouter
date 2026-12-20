@@ -496,7 +496,7 @@ class McpServer:
             return {"calls": out}
 
         @tool("new_session", "agent",
-              "Start a new tmux session with a fresh agent (Claude Code, or Hermes on Hermes machines) on a machine "
+              "Start a fresh agent session (Claude Code, Codex or Hermes) on a machine "
               "and connect the person who asked to it: from their next sentence on they talk to that session until "
               "they say 'back to <your name>'. Only on machines where the owner allowed new sessions.",
               _obj({"name": {**S, "description": "session name: letters, digits, - _ . (e.g. pokerbot)"},
@@ -564,7 +564,8 @@ class McpServer:
             agent = e.store.agent(tok.agent_id) if tok.agent_id else None
             if agent:
                 m = e.store.machine(agent.machine_id)
-                footer = footer_text(agent.session_name, m.name if m else "", agent.name)
+                native = agent.native or agent.kind == "codex"
+                footer = footer_text(agent.kind if native else agent.session_name, m.name if m else "", agent.name, native)
             else:
                 footer = f"— {tok.name}"
             if not e.messaging.rate_ok(tok.id):
