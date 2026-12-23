@@ -1349,13 +1349,20 @@ function modelPicker(name, value) {
     set(list_, note_) { models = list_; note = note_ || ""; if (document.activeElement === input) render(); } };
 }
 
-async function tasksPage(main) {
+const TASK_REPEAT = [["always", "Again and again, in turn"], ["week", "Once a week"], ["once", "Once, then turn it off"]];
+
+// the task cards and their form; noWaste: only the Usage page's no waste tasks, which have no clock and run in sessions
+function taskBoard(noWaste) {
   const list = el("div");
-  let data;
+  let data, other = 0;
   const agentName = () => (data.agents.find(a => a.id === data.default_agent_id) || data.agents[0] || { name: "the agent" }).name;
   async function load() {
     data = await api("GET", "/api/tasks");
-    list.replaceChildren(...(data.tasks.length ? data.tasks.map(taskCard) : [el("div", { class: "card" }, el("p", { class: "hint" }, "No scheduled task yet."))]));
+    const mine = data.tasks.filter(t => (t.schedule === "nowaste") === noWaste);
+    other = data.tasks.length - mine.length;
+    if (noWaste) data.machines = data.machines.filter(m => m.agent_kind === "claude" || m.agent_kind === "codex");
+    list.replaceChildren(...(mine.length ? mine.map(taskCard) : [el("div", { class: "card" }, el("p", { class: "hint" }, noWaste ? "No tasks yet. Add things you would not normally spend usage on." : "No scheduled task yet."))]),
+      !noWaste && other ? el("p", { class: "hint" }, `${other} no waste task${other > 1 ? "s are" : " is"} on the `, el("a", { href: "#/usage" }, "Usage page"), ".") : "");
   }
   function taskCard(t) {
     const status = t.running ? "thinking" : t.enabled ? "ready" : "disabled";
@@ -1374,8 +1381,8 @@ async function tasksPage(main) {
         el("button", { onclick: () => taskForm(t) }, "Edit"),
         el("button", { onclick: async () => { await act(() => api("PUT", `/api/tasks/${t.id}`, { enabled: !t.enabled }), t.enabled ? "Turned off" : "Turned on"); load(); } }, t.enabled ? "Turn off" : "Turn on"),
         el("button", { class: "danger", onclick: async () => { if (confirm(`Remove the task ${t.name}? Its sessions stay available.`)) { await act(() => api("DELETE", `/api/tasks/${t.id}`), "Removed"); load(); } } }, "Remove")),
-      el("p", { class: "hint" }, t.running ? "Running now. " : "", t.next ? `Next run: ${t.next_local}${t.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " (" + t.timezone + ")" : ""}` : "No next run.",
-        t.sessions.length && t.target !== "agent" ? ` · sessions: ${t.sessions.join(", ")}` : ""),
+      el("p", { class: "hint" }, t.running ? "Running now. " : "", t.next ? `Next run: ${t.next_local}${t.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " (" + t.timezone + ")" : ""}` : noWaste ? "" : "No next run.",
+        t.sessions.length && t.target !== "agent" ? `${noWaste ? "Sessions" : " · sessions"}: ${t.sessions.join(", ")}` : ""),
       el("p", { class: "muted" }, t.prompt.length > 240 ? t.prompt.slice(0, 240) + "…" : t.prompt),
       t.runs.length ? el("table", {}, el("tr", {}, ["Started", "Result", "Took", "Answer"].map(x => el("th", {}, x))),
         t.runs.map(r => el("tr", {},
@@ -1396,7 +1403,8 @@ async function tasksPage(main) {
     const isNew = !t;
     t = t || { name: "", prompt: "", enabled: true, target: "agent", agent_id: "", machine_id: (data.machines[0] || {}).id || "", folder: "~",
       session_name: "", keep_sessions: 3, context_limit_k: 300, model: "", schedule: "daily", times: ["09:00"], days: [], every_minutes: 60, at: "", cron: "",
-      timezone: data.timezone, timeout_minutes: 60, calls: "agent", messages: "agent" };
+      timezone: data.timezone, timeout_minutes: 60, calls: "agent", messages: "agent", repeat: "always",
+      ...(noWaste ? { target: "new_session", schedule: "nowaste", calls: "task", messages: "task" } : {}) };
     const box = (...kids) => el("div", {}, ...kids);
     const agentBox = box(data.agents.length > 1 ? field("Agent", sel("agent_id", t.agent_id || data.default_agent_id, data.agents.map(a => [a.id, a.name]))) : "",
       el("p", { class: "hint" }, "Typed into the agent's ongoing conversation: it remembers earlier runs and everything else you talked about. While a run is going on, voice requests to it get \"busy with the scheduled task\". It runs on the agent's own model (Agents & machines); to pick a model for a task, run it in a session."));
@@ -1413,14 +1421,14 @@ async function tasksPage(main) {
       field("Session name", inp("session_name", t.session_name, { placeholder: t.tmux_name || "task-<name>" }), "Started on the first run, then reused."),
       field("Context limit (k tokens)", num("context_limit_k", t.context_limit_k, { min: 0, max: 2000 }), "Native sessions compact automatically at this limit. Legacy sessions get a reminder. Set 0 to disable.")),
       el("p", { class: "hint" }, "Above the advised size, after a run the agent gets a gentle reminder that its context is high and it may clear or compact it if it isn't working on something and doesn't need it. It's only a suggestion: the agent decides, and if it keeps its context it is reminded again only after its context grew another 10%."));
-    const target = sel("target", t.target, [["agent", `In ${agentName()}'s conversation`], ["new_session", "A new session for every run"], ["task_session", "Its own session, kept between runs"]]);
+    const target = sel("target", t.target, [["agent", `In ${agentName()}'s conversation`], ["new_session", "A new session for every run"], ["task_session", "Its own session, kept between runs"]].slice(noWaste ? 1 : 0));
     const dayBoxes = DAYS.map((d, i) => chk(`day${i}`, t.days.includes(i), d));
     const dailyBox = box(field("Times of day", inp("times", t.times.join(", "), { placeholder: "09:00, 18:00" }), "24 h, separated by commas."),
       el("div", { class: "row" }, dayBoxes), el("p", { class: "hint" }, "No day ticked = every day."));
     const intervalBox = box(field("Every … minutes", num("every_minutes", t.every_minutes, { min: 5 }), "At least 5. Counted from when you save."));
     const onceBox = box(field("Date and time", el("input", { type: "datetime-local", name: "at", value: t.at })));
     const cronBox = box(field("Cron expression", inp("cron", t.cron, { placeholder: "0 8 * * 1-5" }), "minute hour day month weekday, e.g. 0 8 * * 1-5 = weekdays at 08:00, */30 * * * * = every 30 minutes."));
-    const kind = sel("schedule", t.schedule, [["daily", "At times of day"], ["interval", "Every few minutes or hours"], ["once", "Once"], ["cron", "Cron expression"]]);
+    const kind = sel("schedule", t.schedule, [["daily", "At times of day"], ["interval", "Every few minutes or hours"], ["once", "Once"], ["cron", "Cron expression"], ...(noWaste ? [["nowaste", "No waste"]] : [])]);
     async function loadModels(m) {
       if (modelCache[m.id]) return picker.set(modelCache[m.id].models, modelCache[m.id].note);
       picker.set([], "loading the models…");
@@ -1445,12 +1453,13 @@ async function tasksPage(main) {
       for (const [v, b] of [["daily", dailyBox], ["interval", intervalBox], ["once", onceBox], ["cron", cronBox]]) b.classList.toggle("hidden", kind.value !== v);
     }
     const f = el("div", {},
-      el("div", { class: "form2" }, field("Name", inp("name", t.name, { placeholder: "e.g. morning mail summary" })), field("Where it runs", target)),
-      field("What to do", el("textarea", { name: "prompt", rows: 5, placeholder: "e.g. Check my mail and call me if anything is urgent." }, t.prompt)),
+      el("div", { class: "form2" }, field("Name", inp("name", t.name, { placeholder: noWaste ? "e.g. tidy up the tests" : "e.g. morning mail summary" })), field("Where it runs", target)),
+      field("What to do", el("textarea", { name: "prompt", rows: 5, placeholder: noWaste ? "e.g. Find untested code in this repo and write tests for it on a new branch." : "e.g. Check my mail and call me if anything is urgent." }, t.prompt)),
       agentBox, sessBox, newBox, ownBox,
-      el("h3", {}, "When"),
-      el("div", { class: "form2" }, field("Repeat", kind), field("Time zone", inp("timezone", t.timezone))),
-      dailyBox, intervalBox, onceBox, cronBox,
+      noWaste ? field("How often", sel("repeat", t.repeat, TASK_REPEAT), "Tasks take turns: the one that waited longest starts first.") : [
+        el("h3", {}, "When"),
+        el("div", { class: "form2" }, field("Repeat", kind), field("Time zone", inp("timezone", t.timezone))),
+        dailyBox, intervalBox, onceBox, cronBox],
       el("div", { class: "form2" }, field("Stop waiting after (minutes)", num("timeout_minutes", t.timeout_minutes, { min: 1 })),
         field("Calls about a run", sel("calls", t.calls, [["agent", "The agent's own rules decide"], ["task", "Only if the task asks for it"]]),
           "With its own rules, an agent that is told to call you when a scheduled check is done (e.g. in your CLAUDE.md) phones you after every run."),
@@ -1460,22 +1469,30 @@ async function tasksPage(main) {
     target.addEventListener("change", sync); kind.addEventListener("change", sync);
     $("[name=machine_id]", sessBox).addEventListener("change", sync);
     sync();
-    modal(isNew ? "New scheduled task" : `Edit ${t.name}`, f, close => [el("button", { class: "primary", onclick: async () => {
+    modal(isNew ? (noWaste ? "New no waste task" : "New scheduled task") : `Edit ${t.name}`, f, close => [el("button", { class: "primary", onclick: async () => {
       const d = formData(f);
-      d.days = DAYS.map((_, i) => d[`day${i}`] ? i : -1).filter(i => i >= 0);
-      DAYS.forEach((_, i) => delete d[`day${i}`]);
-      d.times = d.times.split(/[ ,;]+/).filter(Boolean);
+      if (noWaste) d.schedule = "nowaste";
+      else {
+        d.days = DAYS.map((_, i) => d[`day${i}`] ? i : -1).filter(i => i >= 0);
+        DAYS.forEach((_, i) => delete d[`day${i}`]);
+        d.times = d.times.split(/[ ,;]+/).filter(Boolean);
+      }
       await act(() => isNew ? api("POST", "/api/tasks", d) : api("PUT", `/api/tasks/${t.id}`, d), "Saved");
       close(); load();
     } }, "Save")]);
   }
+  return { list, load, add: () => taskForm(null), idle: () => !list.querySelector("details[open]") };
+}
+
+async function tasksPage(main) {
+  const { list, load, add, idle } = taskBoard(false);
   main.replaceChildren(el("h1", {}, "Scheduled tasks"),
     el("div", { class: "card" },
       el("p", { class: "hint" }, "A scheduled task sends its instructions to an agent at the times you pick and keeps the answer below. It runs in one of three places: the ongoing conversation of your assistant, a new session for every run (a fresh start each time), or a session of its own that it keeps between runs (it remembers earlier runs; you can give it an advised context size). Find sessions under Connections. Only terminal sessions support attaching. Tasks run during quiet hours too, but quiet hours still block their calls."),
-      el("div", { class: "row" }, el("button", { class: "primary", onclick: () => taskForm(null) }, "New task"))),
+      el("div", { class: "row" }, el("button", { class: "primary", onclick: add }, "New task"))),
     list);
   await load();
-  poll(main, async () => { if (!list.querySelector("details[open]")) await load(); }, 10000);
+  poll(main, async () => { if (idle()) await load(); }, 10000);
 }
 
 // ---------------------------------------------------------------------------------------------- connections

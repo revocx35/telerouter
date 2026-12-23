@@ -112,7 +112,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 `telerouter/` server (web/app.py API + UI routes, web/static/ the UI, voice/, agents/, router/ calls, sip/ + media/,
 mcp.py, gateway.py = external MCP servers re-served on /mcp, screens.py = smart display home screens, gmail.py = Gmail accounts + gmail_* tools (gmail_imap.py =
 the app-password IMAP/SMTP backend), classroom.py = Google Classroom accounts + classroom_* tools, browser.py = the built-in Google browser (CDP client; the
-image is in `browser/`), sso.py, scheduler.py, quiet.py, usage.py + usage_scan.py + usage_prices.py = the Usage page (UI in web/static/usage.js), tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
+image is in `browser/`), sso.py, scheduler.py, quiet.py, usage.py + usage_scan.py + usage_prices.py = the Usage page (UI in web/static/usage.js), nowaste.py = its no waste tasks, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
 helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §2. The Android app is a separate repo
 (telerouter-android) that shows this web UI.
 
@@ -478,11 +478,17 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.43.1, 2026-12-23)
+## Status (v0.44.0, 2026-12-23)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.44.0 (2026-12-23, owner: "add an feature called no waste tasks ... the user sets an amount of usage they want to have
+left ... at the end of the week and a starting day"): Usage page tab *No waste* (ARCHITECTURE §4.6). The task cards and
+form are `taskBoard(noWaste)` in app.js, shared with *Scheduled tasks*. Also fixed: switching the tab while the page was
+refreshing left the new tab on "loading". Tests: `tests/test_nowaste.py` (9); 473 tests pass. UI checked in Chromium at
+1440, 1000 and 390 px.
 
 0.43.1 (2026-12-23, owner: "make claude orange and codex white just like t3 has"): T3 Code's provider colors and order
 (Codex first) on the Usage page; Codex uses the text color in light mode. Claude's banked reset credit, missing before,

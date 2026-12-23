@@ -365,7 +365,18 @@ It is off until you turn it on there.
 - Only token counts, model names, session ids and times are read into telerouter, never prompts or replies.
 - Limits are read when you open that tab and use none of your quota. Banked reset credits are shown, not
   spent; Claude's only if T3 Code runs on that machine too, because Claude Code does not report them.
-- Keys: `C`, `T` and `L` switch between Cost, Tokens and Limits.
+- Keys: `C`, `T`, `L` and `N` switch between Cost, Tokens, Limits and No waste.
+
+**No waste** runs tasks on usage that would otherwise expire. For each subscription, set the share of the week you want
+to keep (e.g. 20%), a start day and time (e.g. Saturday 00:00), an interval and how many tasks to start each time. Then
+add tasks you would not normally spend usage on. From the start until the week resets, the next tasks start at each
+interval while more than your share is left.
+
+- Tasks take turns. Each runs again and again, once a week, or once.
+- They run in sessions on a machine with Claude Code or Codex, not in your assistant's conversation, so it stays free.
+- telerouter reads the real limit before every round; without an answer nothing starts. It also waits while less than
+  10% of the 5-hour session is left.
+- A task that is running when your share is reached is finished, so the week can end a little below it.
 
 The page follows [T3 Code](https://github.com/pingdotgg/t3code)'s usage page ([THIRD_PARTY.md](THIRD_PARTY.md)).
 

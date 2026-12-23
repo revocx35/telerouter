@@ -428,6 +428,12 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .u-prices { display: grid; gap: 12px; margin-bottom: 14px; } .u-prices table { min-width: 700px; } .u-prices th { text-transform: none; letter-spacing: 0; padding: 6px; } .u-prices td { padding: 5px; }
 .u-prices td:nth-child(-n+2) { width: 23%; } .u-prices td input[type=text] { min-width: 0; } .u-prices input[readonly] { background: none; border-color: transparent; } .u-prices input:disabled { opacity: .4; }
 .u-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.u-waste { display: flex; flex-direction: column; gap: 18px; } .u-waste > .u-sub { font-size: 13px; max-width: 760px; }
+.u-rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.u-rule { padding: 16px; border: 1px solid var(--line); border-radius: 11px; min-width: 0; } .u-rule .u-between { align-items: center; } .u-rule label.chk { margin: 0; }
+.u-state { margin: 8px 0 4px; font-size: 13px; color: var(--muted); min-height: 38px; } .u-state p + p { margin-top: 6px; }
+.u-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0 14px; align-items: end; }
+.u-tasks { align-items: center; margin-top: 8px; }
 @container usage (min-width: 1080px) { .u-range { display: block; } }
 @container usage (max-width: 860px) {
   .u-controls .u-toggle { display: none; }

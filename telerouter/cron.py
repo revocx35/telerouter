@@ -88,6 +88,8 @@ def next_run(task, after: float) -> float | None:
     tz = ZoneInfo(task.timezone)
     now = dt.datetime.fromtimestamp(after, tz)
     kind = task.schedule
+    if kind == "nowaste":                                # nowaste.py starts it
+        return None
     if kind == "interval":
         return after + task.every_minutes * 60
     if kind == "once":
@@ -117,6 +119,8 @@ def parse_local(text: str, tz: ZoneInfo) -> dt.datetime | None:
 def describe(task) -> str:
     """'every day at 09:00', 'Mon, Fri at 08:30', 'every 30 min', 'once on 2026-10-20 09:00', 'cron 0 */2 * * *'."""
     kind = task.schedule
+    if kind == "nowaste":
+        return {"always": "no waste", "week": "no waste, once a week", "once": "no waste, once"}[task.repeat]
     if kind == "interval":
         n = task.every_minutes
         if n % 1440 == 0:

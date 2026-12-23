@@ -664,7 +664,9 @@ class ScheduledTask(BaseModel):
     # sessions: the model the agent runs on ("" = the machine's new-session model for Claude Code, Hermes' own
     # default). agent: unused, the agent keeps its own model (its conversation is shared with voice requests)
     model: str = ""
-    schedule: Literal["daily", "interval", "once", "cron"] = "daily"
+    # "nowaste": no clock, nowaste.py starts it when the subscription's week has enough left (sessions only)
+    schedule: Literal["daily", "interval", "once", "cron", "nowaste"] = "daily"
+    repeat: Literal["always", "week", "once"] = "always"      # nowaste: in turn again and again, once a week, or once
     times: list[str] = Field(default_factory=lambda: ["09:00"], max_length=24)   # daily: HH:MM
     days: list[int] = Field(default_factory=list)            # daily: 0 = Monday; empty = every day
     every_minutes: int = Field(default=60, ge=5, le=60 * 24 * 31)
@@ -774,6 +776,8 @@ class ScheduledTask(BaseModel):
             raise ValueError("pick the date and time")
         if self.schedule == "cron" and not self.cron:
             raise ValueError("enter the cron expression")
+        if self.schedule == "nowaste" and self.target == "agent":
+            raise ValueError("a no waste task runs in a session on a machine")
         return self
 
     @property
@@ -1213,9 +1217,38 @@ class UsagePrices(BaseModel):
         return self
 
 
+class NoWasteRule(BaseModel):
+    """When the no waste tasks of one subscription run (nowaste.py)."""
+    enabled: bool = False
+    keep: int = Field(default=20, ge=0, le=95)                 # % of the week to leave
+    day: int = Field(default=5, ge=0, le=6)                    # 0 = Monday
+    time: str = "00:00"
+    every_minutes: int = Field(default=60, ge=15, le=24 * 60)
+    count: int = Field(default=1, ge=1, le=5)                  # tasks started per round, and at most at once
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        if not HHMM_RE.match(v.strip()):
+            raise ValueError("a time as HH:MM (24 h)")
+        return v.strip()
+
+
+class NoWasteSettings(BaseModel):
+    timezone: str = Field(default_factory=lambda: os.environ.get("TZ") or "UTC")
+    claude: NoWasteRule = Field(default_factory=NoWasteRule)
+    codex: NoWasteRule = Field(default_factory=NoWasteRule)
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        return _check_tz(v)
+
+
 class UsageSettings(UsagePrices):
     """Usage page (0.43): token history and subscription limits of Claude Code and Codex on the machines."""
     enabled: bool = False
+    no_waste: NoWasteSettings = Field(default_factory=NoWasteSettings)
 
 
 class Config(BaseModel):

@@ -5,7 +5,7 @@ subscription limits.
   /data/usage.db (0600), so they outlive the session files (Claude Code deletes its own after 30 days). A message is
   stored under its own id: reading a file again, or finding it in a resumed session, never counts it twice.
 * Limits: both CLIs report their account's limits without running a model (Claude Code's `get_usage` control
-  request, Codex's `account/rateLimits/read`). Read only when someone looks at them, never in the background.
+  request, Codex's `account/rateLimits/read`). Read when someone looks at them, and by nowaste.py while no waste tasks are on.
 * Off until the owner turns it on, because it reads files on other hosts and fetches a public price table.
 """
 
@@ -338,6 +338,7 @@ class Usage:
         self._probe: asyncio.Task | None = None
         self.limits: dict[tuple[str, str], dict] = {}  # (source, provider) -> account
         self.limits_at = 0.0
+        self.read_at: dict[tuple[str, str], float] = {}   # when each of them was read
 
     @property
     def cfg(self):
@@ -491,6 +492,7 @@ class Usage:
                     self.limits.pop((source, prov), None)
                 else:
                     self.limits[(source, prov)] = a
+                    self.read_at[(source, prov)] = time.time()
         self.limits_at = time.time()
 
     @staticmethod

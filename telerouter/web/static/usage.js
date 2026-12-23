@@ -10,7 +10,7 @@ const U_PROVIDERS = {
 };
 const U_ORDER = Object.keys(U_PROVIDERS);
 const U_WINDOWS = [[1, "Past 24h"], [7, "7 days"], [30, "30 days"], [90, "90 days"]];
-const U_METRICS = [["cost", "Cost", "c"], ["tokens", "Tokens", "t"], ["limits", "Limits", "l"]];
+const U_METRICS = [["cost", "Cost", "c"], ["tokens", "Tokens", "t"], ["limits", "Limits", "l"], ["waste", "No waste", "n"]];
 const U_ICONS = {
   down: "m6 9 6 6 6-6", refresh: "M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5",
   info: "M12 3a9 9 0 1 0 .01 0M12 11v5m0-8v.01", check: "m5 12 5 5L20 7", alert: "M12 3a9 9 0 1 0 .01 0M12 8v4m0 4v.01",
@@ -412,6 +412,66 @@ function uPriceDialog(data, model, done) {
   focus?.focus();
 }
 
+// ---------------------------------------------------------------------------------------------- no waste tasks
+function uWasteState(a, rule, res) {
+  const at = ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: res.rules.timezone });
+  const left = a.left === null ? "" : `${Math.round(a.left)}% of the week left. `;
+  if (!rule.enabled) return left + "Off.";
+  if (!a.tasks_on) return left + "No task is turned on.";
+  const next = a.next * 1000 > Date.now() ? `Next round ${at(a.next)}` : "Next round soon";
+  return (a.running.length ? `Running now: ${a.running.join(", ")}. ` : "") + left + ({
+    unknown: "Waiting for the limits of this machine; nothing starts without them.",
+    no_week: "This plan reports no weekly limit, so nothing starts.",
+    not_begun: "A new week has not begun yet, so there is nothing to lose.",
+    waiting: `Starts ${at(a.start)}, the week resets ${at(a.resets)}.`,
+    reached: `Your ${rule.keep}% is reached: no more tasks until the week resets ${at(a.resets)}.`,
+    session: `Less than ${res.session_min}% of the session is left: waiting for it to reset.`,
+    done: `Every task had its turn, or its machine is not connected. The week resets ${at(a.resets)}.`,
+    active: `${next}, until ${rule.keep}% is left or the week resets ${at(a.resets)}.` }[a.state] || "");
+}
+function uWaste() {
+  const board = taskBoard(true), rules = el("div", { class: "u-rules" }), lines = {};
+  let res = null;
+  const draw = () => {
+    for (const p of U_ORDER) {
+      const mine = res.accounts.filter(a => a.provider === p);
+      lines[p].replaceChildren(...(mine.length ? mine.map(a => el("p", {}, mine.length > 1 ? el("b", {}, a.machines.join(", ") + ": ") : null, uWasteState(a, res.rules[p], res)))
+        : [el("p", {}, res.rules[p].enabled ? "No task runs on this subscription yet." : "Off.")]));
+    }
+  };
+  function card(p) {
+    const r = res.rules[p], one = (k, input) => { input.name = p + "_" + k; return input; };
+    lines[p] = el("div", { class: "u-state", role: "status" });
+    return el("section", { class: "u-rule" },
+      el("div", { class: "u-between" }, el("h2", { class: "u-who" }, uMark(p), p === "claude" ? "Claude" : U_PROVIDERS[p].label), chk(p + "_enabled", r.enabled, "On")),
+      lines[p],
+      el("div", { class: "u-fields" },
+        field("Keep at least (%)", one("keep", num("", r.keep, { min: 0, max: 95 }))),
+        field("Start on", one("day", sel("", r.day, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d, i) => [i, d])))),
+        field("At", one("time", el("input", { type: "time", value: r.time }))),
+        field("Every (minutes)", one("every_minutes", num("", r.every_minutes, { min: 15, max: 1440 }))),
+        field("Tasks each time", one("count", num("", r.count, { min: 1, max: 5 })))));
+  }
+  async function save() {
+    const d = formData(rules), out = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || res.rules.timezone };
+    for (const p of U_ORDER) out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"] };
+    await act(async () => { res = await api("PUT", "/api/usage/no-waste", out); }, "Saved");
+    draw();
+  }
+  async function load() {
+    const [r] = await Promise.all([api("GET", "/api/usage/no-waste"), board.idle() ? board.load() : null]);
+    const first = !res;
+    res = r;
+    if (first) rules.replaceChildren(...U_ORDER.map(card));
+    draw();
+  }
+  const box = el("div", { class: "u-waste" },
+    el("p", { class: "u-sub" }, "Tasks for usage that would otherwise expire. From the start day until the week resets, telerouter starts the next tasks at each interval while more than your share is left. It reads the real limit before every round. A task that is already running is finished, so it can go a little below your share."),
+    rules, el("div", { class: "row" }, el("button", { class: "primary", onclick: save }, "Save settings")),
+    el("div", { class: "u-between u-tasks" }, el("h2", {}, "Tasks"), el("button", { onclick: () => board.add() }, "New task")), board.list);
+  return { box, load, ready: () => !!res };
+}
+
 // ---------------------------------------------------------------------------------------------- the page
 function uPrefs() {
   const d = { metric: "cost", days: 30, hidden: [] };
@@ -429,7 +489,7 @@ async function usagePage(main) {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const head = el("header", { class: "u-head" }), body = el("div", { class: "u-body" });
   const keep = b => !st.hidden.includes(b.provider) && (st.sources === null || st.sources.has(b.source));
-  let ask = 0;
+  let ask = 0, waste = null;
 
   async function load() {
     const n = ++ask, data = await api("GET", `/api/usage?days=${st.days}&tz=${encodeURIComponent(tz)}`);
@@ -438,18 +498,21 @@ async function usagePage(main) {
   const show = () => { if (main.isConnected) { drawHead(); drawBody(); } };
   async function refresh(automatic) {
     if (st.busy) return;
+    const metric = st.metric;
     st.busy = true; st.error = ""; show();
     try {
-      if (st.metric === "limits") st.limits = await api("POST", "/api/usage/limits", { automatic });
+      if (st.metric === "waste") await (waste ||= uWaste()).load();
+      else if (st.metric === "limits") st.limits = await api("POST", "/api/usage/limits", { automatic });
       else { await api("POST", "/api/usage/refresh", { automatic }); await load(); }
     } catch (e) { st.error = e.message; }
     st.busy = false; show();
+    if (st.metric !== metric && main.isConnected) return refresh(true);     // the tab was switched meanwhile
   }
   function set(patch) {
     const before = st.days, metric = st.metric;
     Object.assign(st, patch);
     try { localStorage.setItem("tr-usage", JSON.stringify({ metric: st.metric, days: st.days, hidden: st.hidden })); } catch { /* not kept */ }
-    if (st.metric === "limits" && metric !== "limits") return refresh(true);
+    if (st.metric !== metric && (st.metric === "limits" || st.metric === "waste")) return refresh(true);
     if (st.days !== before) { st.stale = true; load().catch(e => { st.error = e.message; }).then(show); }
     show();
   }
@@ -477,7 +540,7 @@ async function usagePage(main) {
     return btn;
   }
   function drawHead() {
-    const d = st.data, limits = st.metric === "limits", w = d?.window, menu = uPop.anchor?.dataset.menu;
+    const d = st.data, noWaste = st.metric === "waste", limits = noWaste || st.metric === "limits", w = d?.window, menu = uPop.anchor?.dataset.menu;
     const focus = head.contains(document.activeElement) ? document.activeElement.textContent : null;
     const sources = d?.sources || [], ids = sources.map(s => s.id), picked = st.sources === null ? ids : ids.filter(i => st.sources.has(i));
     const status = s => s.scanning ? "Scanning…" : s.error ? "Unavailable" : "Ready";
@@ -501,14 +564,14 @@ async function usagePage(main) {
     const days = v => set({ days: Number(v) }), metric = v => set({ metric: v });
     if (menu) uPopClose();
     head.replaceChildren(...[
-      el("div", { class: "u-crumbs" }, el("h1", {}, "Usage"), el("span", { class: "u-sep", "aria-hidden": "true" }, "/"), machines, el("span", { class: "u-sep", "aria-hidden": "true" }, "/"),
+      el("div", { class: "u-crumbs" }, el("h1", {}, "Usage"), noWaste ? null : [el("span", { class: "u-sep", "aria-hidden": "true" }, "/"), machines, el("span", { class: "u-sep", "aria-hidden": "true" }, "/"),
         filter("providers", seen.length === U_ORDER.length ? "All providers" : seen.length ? U_PROVIDERS[seen[0]].label : "No providers",
-          U_ORDER.map(p => [p, el("span", { class: "u-who" }, uMark(p), U_PROVIDERS[p].label)]), seen, next => set({ hidden: U_ORDER.filter(p => !next.includes(p)) }))),
+          U_ORDER.map(p => [p, el("span", { class: "u-who" }, uMark(p), U_PROVIDERS[p].label)]), seen, next => set({ hidden: U_ORDER.filter(p => !next.includes(p)) }))]),
       label ? el("span", { class: "u-range" }, label) : null,
       el("div", { class: "u-controls" },
         limits ? null : [uToggle("Usage period", U_WINDOWS, st.days, days), pick("Usage period", U_WINDOWS, st.days, days)],
         uToggle("Usage metric", U_METRICS.map(([v, t, k]) => [v, t, `${t} (${k.toUpperCase()})`]), st.metric, metric), pick("Usage metric", U_METRICS, st.metric, metric),
-        el("button", { type: "button", class: "u-icon" + (st.busy || d?.scanning ? " spin" : ""), "aria-label": limits ? "Refresh limits" : "Refresh usage",
+        el("button", { type: "button", class: "u-icon" + (st.busy || d?.scanning ? " spin" : ""), "aria-label": noWaste ? "Refresh tasks" : limits ? "Refresh limits" : "Refresh usage",
           title: "Refresh", disabled: st.busy, onclick: () => refresh(false) }, uIcon("refresh")))].filter(Boolean));
     if (menu) head.querySelector(`[data-menu="${menu}"]`)?.click();
     else if (focus !== null) [...head.querySelectorAll("button")].find(b => b.textContent === focus)?.focus({ preventScroll: true });
@@ -524,6 +587,12 @@ async function usagePage(main) {
     const anchor = uPop.anchor;
     if (anchor && body.contains(anchor)) uPopClose();
     const note = st.error ? el("div", { class: "u-note", role: "status" }, uIcon("alert"), el("p", {}, st.error)) : null;
+    if (st.metric === "waste") {
+      body.classList.remove("busy");
+      if (waste?.ready() && !note && body.firstChild === waste.box) return;      // keep what is being typed
+      body.replaceChildren(...[note, waste?.ready() ? waste.box : note ? null : uLoading("Loading the tasks…")].filter(Boolean));
+      return;
+    }
     if (st.metric === "limits") {
       body.replaceChildren(...[note, st.limits ? uLimits(st.limits, st, Date.now()) : note ? null : uLoading("Asking Claude Code and Codex for their limits…")].filter(Boolean));
       body.classList.toggle("busy", st.busy && !!st.limits);
@@ -610,5 +679,6 @@ async function usagePage(main) {
     if (m) { e.preventDefault(); if (m[0] !== st.metric) set({ metric: m[0] }); }
   };
   document.addEventListener("keydown", keys);
+  poll(main, async () => { if (st.data?.enabled && st.metric === "waste" && waste?.ready() && !st.busy) await waste.load(); }, 10000);
   poll(main, async () => { if (st.data?.enabled && st.data.scanning && !st.busy) { await load(); show(); } }, 2000);
 }

@@ -41,7 +41,7 @@ from ..engine import Engine
 from ..logbuffer import LogBuffer
 from ..memory import MemError, Who
 from ..models import (SECRET_FIELDS, TelegramBot, Admin, Agent, CallSettings, CastDevice, Client, Contact, Enrollment, ExternalMcpServer,
-                      GmailSettings, Integration, Machine, McpToken, Pbx, QuietHours, ScheduledTask, SecuritySettings, Speaker, SsoSettings,
+                      GmailSettings, Integration, Machine, McpToken, Pbx, QuietHours, NoWasteSettings, ScheduledTask, SecuritySettings, Speaker, SsoSettings,
                       UsagePrices, VoiceSettings, FONTS, Screen)
 from ..router.calls import CallError
 from ..router.integrations import IntegrationError, fetch_ca, fetch_certificate
@@ -1129,6 +1129,8 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             return
         if not store.machine(t.machine_id):
             raise HTTPException(422, "pick the machine its sessions start on")
+        if t.schedule == "nowaste" and store.machine(t.machine_id).agent_kind not in ("claude", "codex"):
+            raise HTTPException(422, "a no waste task needs a machine that runs Claude Code or Codex")
         if t.target == "task_session":
             for x in cfg.tasks:
                 if x.id != t.id and x.target == "task_session" and x.machine_id == t.machine_id \
@@ -1158,6 +1160,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         cfg.tasks.append(t)
         store.save()
         engine.scheduler.plan(t)
+        engine.no_waste.changed()
         return task_out(t)
 
     @app.put("/api/tasks/{tid}")
@@ -1168,6 +1171,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         replace(cfg.tasks, new)
         store.save()
         engine.scheduler.plan(new)
+        engine.no_waste.changed()
         screensmod.task_changed(engine, new.id)
         return task_out(new)
 
@@ -2467,6 +2471,19 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         cfg.usage.prices, cfg.usage.aliases = body.prices, body.aliases
         store.save()
         return {"ok": True}
+
+    @app.get("/api/usage/no-waste")
+    async def no_waste():
+        return engine.no_waste.info()
+
+    @app.put("/api/usage/no-waste")
+    async def no_waste_save(body: NoWasteSettings):
+        cfg.usage.no_waste = body
+        store.save()
+        engine.no_waste.changed()
+        log.info("no waste tasks: %s", ", ".join(
+            f"{p} keep {r.keep}%" if r.enabled else f"{p} off" for p, r in (("claude", body.claude), ("codex", body.codex))))
+        return engine.no_waste.info()
 
     # -- static UI ---------------------------------------------------------------------------------------------------
     @app.get("/")

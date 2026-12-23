@@ -59,6 +59,7 @@ telerouter/
   usage.py             Usage page: scans hosts over SSH, SQLite /data/usage.db, windows + sums, subscription limits
   usage_scan.py        the scanner that runs ON the host (stdlib only, sent with `python3 -I -c`), prints token counts
   usage_prices.py      LiteLLM price table (/data/usage-prices.json), own prices, cost of a request
+  nowaste.py           no waste tasks: decides when parked tasks start on the rest of a subscription's week
   cron.py              next run of a schedule (daily times, interval, once, 5-field cron)
   mcp.py               MCP server (Streamable HTTP, JSON responses, tools only)
   gateway.py           MCP gateway: client of external MCP servers, re-serves their tools on /mcp as <name>__<tool>
@@ -712,7 +713,21 @@ Token history and subscription limits of Claude Code and Codex, off until `confi
   the machine, the count and expiry come from its cache `~/.t3/caches/claudeAgent.json`, only for the same account
   email, at most 24 h old and not expired. One account signed in on several machines is shown once; several accounts of a tool are pooled.
 * **API** (admin session + CSRF): `GET /api/usage?days=1|7|30|90&tz=`, `POST /api/usage/refresh`,
-  `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/prices`.
+  `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/prices`, `GET|PUT /api/usage/no-waste`.
+
+**No waste tasks** (`nowaste.py`, 0.44). `config.usage.no_waste` has a rule per provider (`enabled`, `keep` %, `day`,
+`time`, `every_minutes`, `count`) and a time zone. The tasks are `ScheduledTask`s with `schedule: "nowaste"` (no clock:
+`cron.next_run` gives None; sessions only, on a Claude Code or Codex machine) and `repeat` always | week | once; the
+scheduler runs them with `trigger: "nowaste"`. `NoWaste.tick()` (30 s) groups them per subscription (provider + account
+email, so two machines on one account share a week) and starts up to `count` when all of this holds:
+
+* now is between `period_start` (the last start day and time *before* the reported weekly reset) and that reset;
+* `every_minutes` have passed since the last no waste start (taken from the run history, so a restart keeps the pace);
+* limits read in the last 60 s say more than `keep` is left, and at least 10% of the session window. No answer, no start.
+
+The one that waited longest goes first; `week` skips tasks that ran since the week began; `once` turns the task off as it
+starts. Running tasks count against `count` and are never stopped by the rule. While a rule is on and has tasks, limits
+are read about hourly (every 10 min when a round could not start) even when nobody has the page open.
 
 ## 5. Calls
 
@@ -1082,6 +1097,7 @@ integration tokens, SSH key).
 | Voice reaches your coding sessions | tmux sessions are only reachable when visible (ticked) under Connections and allowed by the token; callers who may talk to the agent can also be routed there, so keep inbound "talk to agent" for trusted callers (+PIN) |
 | Voice starts new agents on a machine | `new_session` only for telerouter's own agents (not for MCP tokens), only on machines where the admin enabled it (off by default), with the admin's model/permission mode; name and folder are validated and shell-quoted; the agent runs as that machine's SSH user, like the sessions you start yourself |
 | An app with a `sessions` token runs agent tasks | the scope is off on new tokens and the machine switch `allow_api_sessions` is off by default; the token only reaches `/v1` (no admin API, no MCP tools); an app sees and closes only its own sessions (others are 404), max 10 open; prompts are headed with the app's token name so the agent and the owner see who asked; sessions run as the machine's SSH user with its new-session permission mode, like sessions you start (whoever holds the token can make that agent run commands - give it only to apps you trust, revoke it to cut them off); session names/folders validated and shell-quoted; MCP server URLs https-only (http only on loopback), tokens printable, CAs parsed; their secrets go to 0600 files over stdin and are removed on close; bad tokens are throttled per IP |
+| No waste tasks spend the subscription unattended | off until the owner turns a rule on; same admin-only creation and sessions as scheduled tasks; fail closed (a limit read in the last minute or nothing starts); interval >= 15 min, at most 5 at once; each run has a timeout; a run in progress may pass the share |
 | Scheduled tasks run prompts unattended | only the admin creates them (UI/API with session + CSRF; no MCP tool); sessions start as the machine's SSH user with the task's model (validated `MODEL_RE`, no leading `-`, shell-quoted) or the machine's new-session model, and its permission mode (`by_admin` skips only the agents' `allow_new_sessions` switch); session names and folders validated and shell-quoted; only sessions the task started are closed; quiet hours still gate the calls they make; a run has a timeout |
 | Single sign-on lets someone else in | off by default; the admin lists allowed user names/e-mails (verified e-mails only)/groups; code flow with PKCE, a random `state` bound to a `SameSite=Lax` cookie in the browser that started it (login CSRF), single-use, 10 min; `nonce`; the code is traded with the provider over verified TLS and the ID token's issuer, audience, expiry and nonce are checked (signature not needed for a token received directly from the token endpoint, OIDC Core 3.1.3.7); failures throttle the IP and only "failed" reaches the browser; changing the SSO settings needs the admin password (a stolen session can't add its own provider); the client secret is write-only. The provider's login (and its 2FA) replaces telerouter's for that sign-in |
 | Phone app behind a sign-in proxy | the WebView loads only https, never skips certificate errors, has no JavaScript bridge; links to other sites from telerouter's pages open the browser (sign-in redirects stay in the app); `telerouter-app://` links work only from telerouter's origin; the device token is Keystore-sealed and sent in its own header; the app adds itself only with a logged-in admin session, and *Sign out* deletes its device (token revoked) |
