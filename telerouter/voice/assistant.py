@@ -184,6 +184,7 @@ class VoiceAssistant:
         if (text is not None or not cue) and (self._dropped(conn) or not self._claim(conn)):
             return
         if text is not None:
+            conn.phone_request = self.is_phone(conn)
             conn.busy_task = asyncio.create_task(self._turn(conn, False, first_text=text))
             return
         if not cue:
@@ -312,7 +313,13 @@ class VoiceAssistant:
                     conn.cue(pcmmod.cue("error", e.store.config.voice.beep_volume))
                     await conn.drained()
                     return
-                reply = await self._ask_agent(conn, text)
+                conn.phone_request = self.is_phone(conn)
+                try:
+                    reply = await self._ask_agent(conn, text)
+                finally:
+                    conn.phone_request = False
+                if conn.closed.is_set():
+                    return
                 if reply is None or conn.state in ("call", "ringing"):
                     return
                 await self.speak(conn, reply)
@@ -322,10 +329,12 @@ class VoiceAssistant:
         except Exception:
             log.exception("voice turn on %s failed", conn.name)
         finally:
-            self._listeners.pop(conn.id, None)
-            if conn.state not in ("call", "ringing"):
-                conn.set_state("idle")
-            self.reset_wake(conn)
+            conn.phone_request = False
+            if not conn.closed.is_set():
+                self._listeners.pop(conn.id, None)
+                if conn.state not in ("call", "ringing"):
+                    conn.set_state("idle")
+                self.reset_wake(conn)
 
     def _endpoint_cfg(self, start_timeout: float | None) -> EndpointConfig:
         v = self.engine.store.config.voice
@@ -508,6 +517,8 @@ class VoiceAssistant:
         tick = pcmmod.cue("think", v.beep_volume)
         while True:
             await asyncio.sleep(3.0)
+            if conn.closed.is_set():
+                return
             if conn.state == "thinking" and not conn.playing:
                 conn.cue(tick)
 

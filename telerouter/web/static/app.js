@@ -2452,6 +2452,17 @@ async function logs(main) {
 
 async function account(main) {
   const [acc, ssoD] = await Promise.all([api("GET", "/api/account"), api("GET", "/api/account/sso")]);
+  const uf = el("form", {}, el("div", { class: "form2" },
+    field("Sign-in username", inp("username", acc.username, { autocomplete: "username", required: true,
+      maxlength: 64, pattern: "[A-Za-z0-9._@\\-]+", autocapitalize: "none", spellcheck: "false" })),
+    field("Current password", el("input", { type: "password", name: "current", autocomplete: "current-password", required: true }))),
+    el("p", { class: "hint" }, "Use letters A–Z, numbers, dots, underscores, @ or hyphens. Changing your username signs out other sessions."),
+    el("button", { class: "primary", type: "submit" }, "Change username"));
+  uf.addEventListener("submit", async e => {
+    e.preventDefault();
+    await act(() => api("POST", "/api/account/username", formData(uf)), "Username changed");
+    await boot();
+  });
   const pf = el("form", {}, el("div", { class: "form2" },
     field("Current password", el("input", { type: "password", name: "current", autocomplete: "current-password" })),
     field("New password (12+ characters)", pwd("new"))), el("button", { class: "primary", type: "submit" }, "Change password"));
@@ -2471,7 +2482,8 @@ async function account(main) {
       } }, "Set up 2FA"));
   }
   main.replaceChildren(el("h1", {}, "Account"),
-    el("div", { class: "card" }, el("h2", {}, `Admin: ${acc.username}`), pf),
+    el("div", { class: "card" }, el("h2", {}, "Admin username"), uf),
+    el("div", { class: "card" }, el("h2", {}, "Password"), pf),
     el("div", { class: "card" }, el("h2", {}, "Two-factor login"), tf),
     el("div", { class: "card" }, el("h2", {}, "Single sign-on (Authentik or another OpenID Connect provider)"), ssoForm(ssoD)),
     el("div", { class: "card" }, el("button", { onclick: async () => { await api("POST", "/api/logout"); noAuto(true); boot(); } }, "Log out")));

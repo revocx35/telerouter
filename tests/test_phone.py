@@ -527,3 +527,57 @@ async def test_a_phone_whose_recogniser_failed_can_still_send_audio():
     await asyncio.wait_for(vs.busy_task, 10)
     assert len(transcribe.audio) > 32000
 
+
+
+async def test_submitted_phone_request_survives_disconnect_without_replaying_or_speaking():
+    from telerouter.engine import Engine
+
+    for immediate in (True, False):
+        va, vs, _ = _two_devices()
+        eng = va.engine
+        eng.voice, eng.casts, eng._tasks = va, {}, set()
+        eng.speakers = {vs.id: vs}
+        eng._spawn = lambda coro: Engine._spawn(eng, coro)
+        vs.mic_dev.device_stt = True
+        started, release = asyncio.Event(), asyncio.Event()
+        results = []
+
+        async def ask(conn, text):
+            started.set()
+            await release.wait()
+            results.append(text)
+            return "Done"
+
+        async def speak(conn, text):
+            results.append(text)
+
+        va._ask_agent, va.speak = ask, speak
+        assert va.utterance(vs, "Turn on the light")
+        task = vs.busy_task
+        if not immediate:
+            await asyncio.wait_for(started.wait(), 1)
+        Engine.sync_speakers(eng, disconnected=vs.mic_dev)
+        assert task in eng._tasks
+        await asyncio.sleep(0)
+        replacement = va._listeners[vs.id] = object()
+        release.set()
+        await asyncio.wait_for(task, 1)
+        assert results == ["Turn on the light"]
+        assert va._listeners[vs.id] is replacement
+        assert task not in eng._tasks
+
+
+async def test_explicit_phone_cancel_still_interrupts_submitted_request():
+    va, vs, _ = _two_devices()
+    started = asyncio.Event()
+
+    async def ask(conn, text):
+        started.set()
+        await asyncio.Event().wait()
+
+    va._ask_agent = ask
+    assert va.utterance(vs, "Turn on the light")
+    await asyncio.wait_for(started.wait(), 1)
+    vs.busy_task.cancel()
+    await asyncio.gather(vs.busy_task, return_exceptions=True)
+    assert vs.busy_task.cancelled() and not vs.phone_request

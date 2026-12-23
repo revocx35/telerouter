@@ -34,6 +34,7 @@ class VirtualSpeaker:
         self.on_mic: Callable[[bytes], None] | None = None
         self.closed = asyncio.Event()
         self.busy_task: asyncio.Task | None = None   # the conversation/call that owns this speaker
+        self.phone_request = False  # submitted voice turn, independent of playback
         self.last_text = ""                 # last thing heard (for the UI)
         self.last_reply = ""
         self.route = None                   # voice routed to a tmux session (Route)

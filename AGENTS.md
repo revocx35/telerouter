@@ -40,6 +40,9 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 
 ## Conventions
 
+- Keep admin username changes under Account. Reuse setup validation and require the current password.
+  Rotate the session and preserve TOTP and SSO settings.
+
 - One asyncio loop (uvicorn's). Never block it: argon2 runs in a thread, SSH and Wyoming are async.
   Media callbacks (`on_audio`, `mic`) run synchronously and must stay cheap (numpy, no per-sample Python).
 - Internal audio format: 16 kHz mono PCM16. SIP side: G.711 8 kHz (`router/sipaudio.py` converts).
@@ -318,6 +321,8 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   private CA is "✘ Failed to connect" without it and "✔ Connected" with it (`claude mcp get <name>` checks
   without spending tokens). Pinned CAs (`ExtraMcpServer.tls_ca`) use this. The Zigbee IR Remote app (1.3.0)
   serves MCP on :8098 with its own CA.
+- A submitted phone request survives transport loss. Keep explicit Cancel and wake arbitration
+  effective, never replay the request, and keep stale turns away from replacement speakers.
 - **Android app** (0.9, repo telerouter-android): `talk` with `"cue": false` must install the endpointer in
   `start_turn` itself (synchronously). The audio the phone sends right after the message is handled before
   the turn's task runs, and with the old flow it went to the wake word stream and was lost. Transcripts only

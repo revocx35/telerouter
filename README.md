@@ -9,6 +9,7 @@ telerouter, through MCP, to call him on WhatsApp, and the call is connected to t
   sends. Wake word (openWakeWord), speech-to-text (Whisper) and text-to-speech (Piper) run on the server.
   The Android app can instead recognise and speak on the phone (Android's on-device speech services) and send
   only the words: faster, and better with background noise.
+  Closing the phone after submitting a request lets it finish silently. Use Cancel to interrupt it.
   A speaker is virtual: it takes its **microphone** from one device and its **output** from the same or
   another one, including **Google Cast speakers** (Nest, Mi Smart Speaker, any Chromecast built-in). Use a
   laptop's microphone with the good loudspeaker of a Cast speaker in the same room.
@@ -214,6 +215,12 @@ between two speakers. A phone that stands down closes its sheet (app 0.3.3 or ne
 Behind a reverse proxy, turn on its WebSocket support (`/ws/client`) and set `TELEROUTER_TRUSTED_PROXIES` to its
 address, so throttling sees the real clients and the single sign-on redirect URI uses the name the browser
 used (`X-Forwarded-Host`).
+
+## Change the admin username
+
+Open **Account → Admin username**, enter your new sign-in username and current password, then select
+**Change username**. Other sessions are signed out. Your password, authenticator codes and single sign-on
+settings stay the same. Update the saved username in your password manager.
 
 ## Single sign-on (Authentik or another OpenID Connect provider)
 

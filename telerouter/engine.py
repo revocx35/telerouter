@@ -411,12 +411,12 @@ class Engine:
             self._spawn(self.detach_client(old))
         self.clients[conn.id] = conn
         conn.start()
-        self.sync_speakers()
+        self.sync_speakers(disconnected=old)
 
     async def detach_client(self, conn: ClientConn) -> None:
         if self.clients.get(conn.id) is conn:
             del self.clients[conn.id]
-            self.sync_speakers()
+            self.sync_speakers(disconnected=conn)
         await conn.close()
 
     def _output(self, ref: str):
@@ -427,7 +427,7 @@ class Engine:
             return self.casts.get(oid)
         return None
 
-    def sync_speakers(self) -> None:
+    def sync_speakers(self, disconnected: ClientConn | None = None) -> None:
         """Config + connected devices -> online VirtualSpeakers. A speaker is online while its mic device is
         connected and its output is there; a changed device binding makes a new one (like a reconnect)."""
         cfg = self.store.config
@@ -451,6 +451,14 @@ class Engine:
             w = wanted.get(sid)
             if w is None or w[1] is not vs.mic_dev or w[2] is not vs.out:
                 del self.speakers[sid]
+                if disconnected is not None and vs.mic_dev is disconnected and self.voice.is_phone(vs):
+                    # The connection owns playback, but a submitted turn can finish silently.
+                    task = vs.busy_task
+                    if vs.phone_request and task and not task.done():
+                        self._tasks.add(task)
+                        task.add_done_callback(self._tasks.discard)
+                        vs.busy_task = None
+                        vs.closed.set()
                 self.voice.detach(vs)
                 self._spawn(vs.close())
                 log.info("speaker '%s' offline", vs.name)

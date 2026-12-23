@@ -320,6 +320,11 @@ Protocol extensions the phone uses (all opt-in, old clients unaffected):
   `talk{cue:false}` + audio: a turn started that way still uses Whisper. `config.features` contains
   `"utterance"` so the phone knows the server understands it; `config.language` is Whisper's language setting.
 
+On phone transport loss or replacement, Engine.sync_speakers retains a submitted phone turn in
+Engine._tasks until completion. The old speaker skips playback, follow-up and cleanup of the new
+connection. Listening, explicit cancellation and wake arbitration retain their normal cancellation
+paths. No request is replayed.
+
 **One "Hey Jarvis", two devices**: the speakers' wake word runs on the server and reacts first, while the phone
 first has to connect. When a phone starts a turn with `cue: false`, any speaker that a wake word put into
 listening within `SAME_WAKE_S` (4 s) stops (its turn is cancelled, its start beep cut off), and speaker wake
@@ -997,6 +1002,10 @@ assignment_id, course, title, due, due_text, state, group, url}`, cached `LIST_T
   `GET /api/gmail/callback` / `POST /api/gmail/finish`. Token boxes: `classroom` in `POST/PUT /api/mcp-tokens`.
 
 ## 7. Security and threat model
+
+`POST /api/account/username` requires the current password, session and CSRF token. It reuses setup username
+validation, preserves the password policy, and rotates the current session after invalidating all sessions.
+
 
 **Assets**: the agent (it can run commands on its host), the PBX/WhatsApp/camera reach (calls cost
 money, privacy), the microphones in the house, and the credentials telerouter holds (PBX secret,

@@ -63,9 +63,16 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 
 
 # -- request bodies ---------------------------------------------------------------------------------------
-class SetupBody(BaseModel):
-    setup_code: str = Field(max_length=64)
+class AdminUsername(BaseModel):
     username: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
+
+
+class UsernameChange(AdminUsername):
+    current: str = Field(max_length=256)
+
+
+class SetupBody(AdminUsername):
+    setup_code: str = Field(max_length=64)
     password: str = Field(max_length=256)
 
 
@@ -424,6 +431,30 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     async def logout(request: Request, response: Response):
         sessions.delete(request.cookies.get(security.COOKIE))
         response.delete_cookie(security.COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @app.post("/api/account/username")
+    async def change_username(body: UsernameChange, request: Request, response: Response):
+        admin = cfg.admin
+        assert admin
+        ip = client_ip(request)
+        keys = (f"ip:{ip}", f"user:{admin.username.lower()}")
+        charge(*keys)
+        if not await check_password(body.current, admin.password_hash):
+            raise HTTPException(401, "current password is wrong")
+        if sessions.get(request.cookies.get(security.COOKIE)) is not request.state.session:
+            raise HTTPException(401, "please log in again")
+        throttle.success(*keys)
+        if body.username == admin.username:
+            raise HTTPException(422, "enter a different user name")
+        problem = security.password_problem(body.current, body.username)
+        if problem:
+            raise HTTPException(422, problem)
+        admin.username = body.username
+        store.save()
+        sessions.clear()
+        start_session(request, response, admin.username)
+        log.info("admin user name changed from %s", ip)
         return {"ok": True}
 
     @app.post("/api/account/password")

@@ -1,6 +1,7 @@
 """Web API auth paths: setup code, login, lockout, CSRF, session expiry, 2FA, headers, secrets, tokens."""
 
 import json
+from pathlib import Path
 
 import pyotp
 import pytest
@@ -283,3 +284,27 @@ def test_external_mcp_servers_api(c):
     assert c.get("/api/external-mcp").json()["servers"] == []
     c.cookies.clear()
     assert c.get("/api/external-mcp").status_code == 401
+
+
+def test_change_username(c, settings):
+    setup_admin(c)
+    old = c.cookies.get(security.COOKIE)
+    c.cookies.clear()
+    c.post("/api/login", json={"username": "admin", "password": PW})
+    before = c.get("/api/session").json()["csrf"]
+    h = {"X-CSRF-Token": before}
+    url = "/api/account/username"
+    body = {"username": "new.user-2", "current": PW}
+    assert c.post(url, json=body).status_code == 403
+    assert c.post(url, json={**body, "current": "wrong"}, headers=h).status_code == 401
+    for invalid in ("", "two words", "x" * 65, "horse", "admin"):
+        assert c.post(url, json={**body, "username": invalid}, headers=h).status_code == 422
+    assert c.get("/api/account").json()["username"] == "admin"
+    assert c.post(url, json=body, headers=h).status_code == 200
+    session = c.get("/api/session").json()
+    assert session["username"] == body["username"] and session["csrf"] != before
+    assert json.loads((Path(settings.data_dir) / "config.json").read_text())["admin"]["username"] == body["username"]
+    use_cookie(c, old)
+    assert c.get("/api/account").status_code == 401
+    assert c.post("/api/login", json={"username": "admin", "password": PW}).status_code == 401
+    assert c.post("/api/login", json={"username": "NEW.USER-2", "password": PW}).status_code == 200
