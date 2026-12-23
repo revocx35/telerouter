@@ -321,6 +321,11 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   private CA is "✘ Failed to connect" without it and "✔ Connected" with it (`claude mcp get <name>` checks
   without spending tokens). Pinned CAs (`ExtraMcpServer.tls_ca`) use this. The Zigbee IR Remote app (1.3.0)
   serves MCP on :8098 with its own CA.
+- **Phone SIM calls** (0.42, `phonecalls.py`, app 0.6): the phone's contacts are a list of their own, sent per
+  connection and kept in memory. Never store them, merge them into `Config.contacts`, accept a number for them, or let
+  a request that isn't from that phone use them (`McpServer._asking_phone`). Send new, larger messages to or from the app only
+  behind a `config.features` entry: servers before 0.42 close the socket on a text frame over 4 KiB.
+  New WhatsApp contacts from a sync start hidden (`Engine._merge_targets`). Tests: `tests/test_phonecalls.py`.
 - A submitted phone request survives transport loss. Keep explicit Cancel and wake arbitration
   effective, never replay the request, and keep stale turns away from replacement speakers.
 - **Android app** (0.9, repo telerouter-android): `talk` with `"cue": false` must install the endpointer in

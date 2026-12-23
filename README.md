@@ -216,6 +216,16 @@ Behind a reverse proxy, turn on its WebSocket support (`/ws/client`) and set `TE
 address, so throttling sees the real clients and the single sign-on redirect URI uses the name the browser
 used (`X-Forwarded-Host`).
 
+### Normal calls from the phone's SIM
+
+"Hey Jarvis, call dad" said to the phone can be a normal phone call made by the phone itself (app 0.6 or newer), without
+the detour through the PBX or WhatsApp. In the app open **This phone → Phone calls**, allow phone calls and pick the people
+Jarvis may call. This list is separate from telerouter's connections, stays on the phone (telerouter gets the names, not
+the numbers), and works only while you talk from that phone. Jarvis still asks for your yes first. Say "on WhatsApp"
+to call through wa2sip instead.
+
+New WhatsApp contacts from wa2sip start hidden from agents: tick them under **Connections**.
+
 ## Change the admin username
 
 Open **Account → Admin username**, enter your new sign-in username and current password, then select

@@ -481,7 +481,8 @@ class VoiceAssistant:
                 return
             conn.play(await e.speech.synthesize_all(speakable(line), e.store.config.voice.tts_voice))
         try:
-            src = Source("speaker", f"{conn.name} speaker" + (f" in {conn.cfg.room}" if conn.cfg.room else ""),
+            kind = "phone app" if getattr(conn.mic_dev, "phone_contacts", None) else "speaker"
+            src = Source("speaker", f"{conn.name} {kind}" + (f" in {conn.cfg.room}" if conn.cfg.room else ""),
                          speaker_id=conn.id)
             reply = await self._quiet_wait(conn, rt.ask(text, src, on_note=note))
         except AgentError as ex:

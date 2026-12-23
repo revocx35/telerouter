@@ -325,6 +325,24 @@ Engine._tasks until completion. The old speaker skips playback, follow-up and cl
 connection. Listening, explicit cancellation and wake arbitration retain their normal cancellation
 paths. No request is replayed.
 
+**Calls from the phone's own SIM** (0.42, app 0.6, `phonecalls.py`): a normal phone call the phone makes itself, so
+no audio passes telerouter, the PBX or wa2sip.
+
+```
+app: people picked in "This phone → Phone calls" (name + number, stored on the phone only)
+  config.features has "phone_calls" ─▶ phone_contacts [{id, name, number_type}]  (no numbers) ─▶ ClientConn.phone_contacts (memory)
+"call dad" on the phone ─▶ agent: list_phone_contacts / call_from_phone ─▶ approval gate (the owner's yes)
+  ─▶ place_call {id, contact} ─▶ the app looks the number up and dials ─▶ call_result {id, ok, error} ─▶ the app closes the sheet
+```
+
+The list is separate from `Config.contacts`: `list_contacts` and `connect_call` never see it, it is not stored on the
+server, and both tools refuse unless the agent's current request is a speaker turn from that connected phone
+(`McpServer._asking_phone`), so other speakers, callers, chats, scheduled tasks and non-agent tokens can't use it.
+The per-token contact allow-list does not apply to it (the owner picks these people on the phone); the `calls` scope and the
+speaker allow-list do. A lost `call_result` is reported as "may be calling anyway" and never retried.
+WhatsApp contacts that a wa2sip sync adds start with `enabled = False` (hidden from agents) since 0.42; cameras,
+tmux sessions and existing contacts keep their state.
+
 **One "Hey Jarvis", two devices**: the speakers' wake word runs on the server and reacts first, while the phone
 first has to connect. When a phone starts a turn with `cue: false`, any speaker that a wake word put into
 listening within `SAME_WAKE_S` (4 s) stops (its turn is cancelled, its start beep cut off), and speaker wake
@@ -1006,6 +1024,10 @@ assignment_id, course, title, due, due_text, state, group, url}`, cached `LIST_T
 `POST /api/account/username` requires the current password, session and CSRF token. It reuses setup username
 validation, preserves the password policy, and rotates the current session after invalidating all sessions.
 
+
+**Phone SIM calls**: telerouter (or an agent misled by a prompt) can at most ask the connected phone to dial a contact
+id. The phone dials only ids from its own list, only during a conversation the owner opened, one call per
+conversation; telerouter's approval gate asks the owner first. Numbers never leave the phone.
 
 **Assets**: the agent (it can run commands on its host), the PBX/WhatsApp/camera reach (calls cost
 money, privacy), the microphones in the house, and the credentials telerouter holds (PBX secret,

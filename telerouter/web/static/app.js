@@ -1561,7 +1561,10 @@ async function connectionsPage(main) {
   discardBtn.addEventListener("click", () => { drafts.clear(); bar.classList.add("hidden"); draw(); });
   filter.addEventListener("input", draw);
   main.replaceChildren(el("h1", {}, "Connections"),
-    el("p", { class: "hint" }, "Everything telerouter can connect you to. The referred name is what the agent sees and what you say (\"call dad\", \"connect me to the wa_logger tmux\"). Only ticked connections are visible to agents. Changes are saved together with the button at the bottom."),
+    el("p", { class: "hint" }, "Everything telerouter can connect you to. The referred name is what the agent sees and what you say (\"call dad\", \"connect me to the wa_logger tmux\"). Only ticked connections are visible to agents. Changes are saved together with the button at the bottom. New WhatsApp contacts start hidden until you tick them."),
+    el("p", { class: "hint" }, "Contacts for normal calls from your phone's own SIM are kept on the phone, not here: ",
+      APP ? el("a", { href: "telerouter-app://assistant" }, "This phone → Phone calls") : "in the Android app, This phone → Phone calls",
+      ". Agents can use them only while you talk from that phone."),
     el("div", { class: "row" }, filter), groupsBox, bar);
   draw();
 }

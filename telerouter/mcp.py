@@ -137,7 +137,7 @@ class McpServer:
 
     def _needs_approval(self, c: Contact) -> bool:
         cfg = self.engine.store.config.calls
-        if not cfg.confirm_calls or c.kind not in ("pbx", "whatsapp"):
+        if not cfg.confirm_calls or c.kind not in ("pbx", "whatsapp", "phone"):
             return False
         if cfg.ring_first_contact and c.id == cfg.ring_first_contact:      # the owner's own phone
             return False
@@ -180,7 +180,9 @@ class McpServer:
             raise ToolError(f"no yes from the owner yet. Ask them: \"{a.question}\" and wait for their answer "
                             f"(a new message from them); call {tool} with approval='{a.id}' only after they say yes")
         number = spoken_number(c)
-        how = "on WhatsApp" if c.kind == "whatsapp" else "on the phone"
+        how = {"whatsapp": "on WhatsApp", "phone": "from your phone"}.get(c.kind, "on the phone")
+        if c.kind == "phone" and c.number_type:
+            how = f"({c.number_type}) {how}"
         question = f"Calling {c.label} ({number}) {how}. Do you approve?" if number else \
             f"Calling {c.label} {how}. Do you approve?"
         a, replaced = self.approvals.new(tok.id, c.id, question, c.label)
@@ -263,8 +265,11 @@ class McpServer:
             raise ToolError(str(ex)) from None
 
     def _find_contact(self, tok: McpToken, ref: str) -> Contact:
+        return self._match(ref, self._contacts(tok), "list_contacts")
+
+    @staticmethod
+    def _match(ref: str, cs: list, lister: str):
         ref_l = " ".join(ref.lower().split())
-        cs = self._contacts(tok)
         for pred in (lambda c: c.id == ref,
                      lambda c: c.label.lower() == ref_l,
                      lambda c: c.alias.lower() == ref_l or c.name.lower() == ref_l,
@@ -274,12 +279,24 @@ class McpServer:
             if len(hits) == 1:
                 return hits[0]
             if len(hits) > 1:
-                raise ToolError(f"'{ref}' matches several contacts: " + ", ".join(f"{c.label} ({c.id})" for c in hits)
+                raise ToolError(f"'{ref}' matches several contacts: " + ", ".join(f"{c.name if c.kind == 'phone' else c.label} ({c.id})" for c in hits)
                                 + ". Use the id.")
         best = fuzzy_pick(ref, cs)
         if best is not None:
             return best
-        raise ToolError(f"no contact '{ref}' (see list_contacts)")
+        raise ToolError(f"no contact '{ref}' (see {lister})")
+
+    def _asking_phone(self, tok: McpToken):
+        """The phone the owner is talking from right now, if it can make calls itself; its contacts are only for that."""
+        src = self._source(tok)
+        vs = self.engine.speakers.get(src.speaker_id) if src and src.kind == "speaker" and src.speaker_id else None
+        dev = getattr(vs, "mic_dev", None)
+        if dev is None or getattr(dev, "phone_contacts", None) is None:
+            raise ToolError("the phone's own contacts can only be used while the owner is talking from the phone app "
+                            "(0.6 or newer); for this request use list_contacts and connect_call")
+        if not tok.allows_client(vs.id):
+            raise ToolError("this token may not use that speaker")
+        return dev
 
     def _find_speaker(self, tok: McpToken, ref: str):
         e = self.engine
@@ -409,6 +426,33 @@ class McpServer:
                 s = e.calls.bridge_to(inbound, c)
                 return {"call_id": s.id, "status": "connecting the phone caller", "to": c.label}
             raise ToolError("which speaker? (no voice request in progress; pass speaker)")
+
+        @tool("list_phone_contacts", "calls",
+              "The people the owner's phone may call itself, from its own SIM (picked in the phone app; separate from "
+              "list_contacts). Only while the owner is talking from the phone app.", _obj({}))
+        async def list_phone_contacts(tok):
+            dev = self._asking_phone(tok)
+            return {"phone_contacts": [{"id": c.id, "name": c.label, "number_type": c.number_type}
+                                       for c in dev.phone_contacts]}
+
+        @tool("call_from_phone", "calls",
+              "Make the phone the owner is talking from call someone itself: a normal call from its own SIM. Use this "
+              "first when they ask from the phone app to call a person (\"call dad\", \"call dad on mobile\"); use "
+              "connect_call when they say WhatsApp, an extension or a camera, or when it isn't one of the phone's "
+              "contacts. The conversation closes as soon as the phone dials.",
+              _obj({"contact": {**S, "description": "name or id from list_phone_contacts"}, "approval": APPROVAL},
+                   ["contact"]))
+        async def call_from_phone(tok, contact: str, approval: str = ""):
+            dev = self._asking_phone(tok)
+            if not dev.phone_contacts:
+                raise ToolError("no phone contacts are picked yet (phone app → This phone → Phone calls)")
+            c = self._match(contact, dev.phone_contacts, "list_phone_contacts")
+            self._approval_gate(tok, c, approval, "call_from_phone")
+            ok, error = await dev.place_call(c.id)
+            if not ok:
+                raise ToolError(f"the phone did not call {c.label}: {error or 'unknown error'}")
+            log.info("%s is calling one of its own contacts", dev.name)
+            return {"status": "the phone is calling", "to": c.label}
 
         @tool("phone_message", "calls",
               "Phone a contact and speak a message to them (text-to-speech), optionally wait for a spoken reply, "

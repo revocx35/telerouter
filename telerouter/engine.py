@@ -344,7 +344,9 @@ class Engine:
             kind = "camera" if t["kind"] == "camera" else "whatsapp"
             if c is None:
                 cfg.contacts.append(Contact(kind=kind, source=integ.id, source_ref=t["id"], name=t["name"],
-                                            number=t.get("number", "")))
+                                            number=t.get("number", ""),
+                                            # people from WhatsApp stay hidden from agents until the owner ticks them
+                                            enabled=kind != "whatsapp"))
                 added += 1
             elif c.name != t["name"] or c.number != t.get("number", "") or c.missing:
                 c.name, c.number, c.missing = t["name"], t.get("number", ""), False

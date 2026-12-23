@@ -39,6 +39,11 @@ Wire protocol (WebSocket, wss://.../ws/client, `Authorization: Bearer <client to
   server -> client  text   {"type": "approval", "id", "question", "token", "expires_in"} / {"type": "approval_done",
                            "id"}  (display clients, 0.35) an agent asks the owner's OK for a call: show Yes / No
   client -> server  text   {"type": "approval_answer", "id", "token", "answer": "yes"|"no"}  the owner tapped it
+  client -> server  text   {"type": "phone_contacts", "contacts": [{"id", "name", "number_type"}]}  (0.42, only when
+                           config.features has "phone_calls") people this phone may call from its own SIM; the
+                           numbers stay on the phone (phonecalls.py)
+  server -> client  text   {"type": "place_call", "id", "contact"}  call that contact from the phone's SIM
+  client -> server  text   {"type": "call_result", "id", "ok": bool, "error"}  it is dialling, or why not
 """
 
 from __future__ import annotations
@@ -46,16 +51,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 from collections.abc import Callable
 
 from ..media import pcm as pcmmod
 from ..models import Client
+from ..phonecalls import RESULT_TIMEOUT_S, PhoneContact
 
 log = logging.getLogger("telerouter.client")
 
 LEAD_S = 0.25          # audio sent ahead of real time (client jitter buffer covers it)
 CHUNK_BYTES = pcmmod.FRAME_BYTES * 5      # 100 ms per message
+LOST = "the phone didn't confirm it; it may be calling anyway, so don't try again on your own"
 
 
 class ClientConn:
@@ -85,6 +93,8 @@ class ClientConn:
         self.speech = True                  # hello "speech": false = answers as text only (with wants_text)
         self.device_stt = False             # hello "stt": "device" = sends utterances (text), not listening audio
         self.display = False                # hello "display": true = serves a smart display page (screens.py)
+        self.phone_contacts: list[PhoneContact] | None = None   # None = this device can't make calls itself
+        self._call_results: dict[str, asyncio.Future] = {}
 
     @property
     def name(self) -> str:
@@ -95,8 +105,31 @@ class ClientConn:
 
     async def close(self) -> None:
         self.closed.set()
+        for fut in self._call_results.values():
+            if not fut.done():
+                fut.set_result((False, LOST))
         if self._task:
             self._task.cancel()
+
+    # -- calls from the phone's own SIM (phonecalls.py) ------------------------------------------------------
+    async def place_call(self, contact_id: str) -> tuple[bool, str]:
+        """Have the phone call one of its own contacts; (dialling, why not). Never retried: an answer that got
+        lost may still mean a phone that rings."""
+        rid = secrets.token_hex(8)
+        fut = self._call_results[rid] = asyncio.get_running_loop().create_future()
+        try:
+            await self.send_json({"type": "place_call", "id": rid, "contact": contact_id})
+            return await asyncio.wait_for(fut, RESULT_TIMEOUT_S)
+        except TimeoutError:
+            return False, LOST
+        finally:
+            self._call_results.pop(rid, None)
+
+    def call_result(self, obj: dict) -> None:
+        fut = self._call_results.get(str(obj.get("id") or "")[:32])
+        if fut is not None and not fut.done():
+            error = obj.get("error")
+            fut.set_result((obj.get("ok") is True, " ".join(error.split())[:200] if isinstance(error, str) else ""))
 
     # -- state ----------------------------------------------------------------------------------
     def set_state(self, state: str) -> None:

@@ -77,7 +77,11 @@ speakers, and calls. Contacts are named by their "referred name" (e.g. "dad").
 - "call my dad" from a speaker: use connect_call with that contact; the speaker the request came from is
   used automatically. If they name a speaker ("call my dad on the speaker in my room"), pass it as `speaker`
   (also when the request came by phone). Then just say who you are calling, in a few words.
-- Asked from the phone app, a call rings their own phone first (setting "ring me first") and connects them
+- Requests from a "phone app" (see the header) can use the phone itself: "call my dad (on mobile)" there means
+  call_from_phone, a normal call from the phone's own SIM to one of the phone's own contacts (match the name
+  yourself with list_phone_contacts, e.g. dad = Baba). Only if they say WhatsApp or an extension, or the
+  person isn't in that list, use connect_call. Never use the phone's contacts for requests from anywhere else.
+- For connect_call asked from the phone app, a call rings their own phone first (setting "ring me first") and connects them
   when they answer: it is the default there, so call connect_call as usual and say it in a few words, e.g.
   "Ringing you, then dad." Pass ring_first: true to ring them first from any speaker; ring_first: false
   keeps the whole call on the speaker.
@@ -104,7 +108,7 @@ speakers, and calls. Contacts are named by their "referred name" (e.g. "dad").
   are equally close.
 Never call anyone the person didn't ask you to call.
 - Calls to anyone but the owner need the owner's yes (telerouter enforces it): the first connect_call /
-  phone_message / start_voice_call fails with "approval needed", the question and an approval id. Ask exactly
+  call_from_phone / phone_message / start_voice_call fails with "approval needed", the question and an approval id. Ask exactly
   that question (number digit by digit), end your turn, and when their next message says yes, repeat the call
   with approval=<id>. Their yes must come in a new message after the question, never assume it.
 """

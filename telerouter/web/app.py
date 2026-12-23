@@ -29,6 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from .. import browser as browsermod
 from .. import gmail as gmailmod
 from ..browser import BrowserError
+from .. import phonecalls
 from .. import screens as screensmod
 from .. import security
 from .. import sso as ssomod
@@ -56,7 +57,7 @@ log = logging.getLogger("telerouter.web")
 STATIC = Path(__file__).parent / "static"
 CLIENT_SRC = Path(__file__).resolve().parents[2] / "client"
 MAX_WS_BINARY = 64 * 1024
-MAX_WS_TEXT = 4096
+MAX_WS_TEXT = 16 * 1024         # a phone's contact list (phonecalls.py) is the largest message
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -2322,7 +2323,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         await conn.send_json({"type": "config", "volume": 100, "server_version": settings.version,
                               "client_id": client.id, "name": client.name,
                               "assistant": agent.name if agent else "",
-                              "language": store.config.voice.language, "features": ["utterance"]})
+                              "language": store.config.voice.language, "features": ["utterance", phonecalls.FEATURE]})
         bucket, bucket_t = 0, time.monotonic()
 
         async def pinger():
@@ -2400,6 +2401,10 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                         client.assistant_changed = time.time()
                         store.save()
                         log.info("speaker '%s' assistant %s", client.name, "open" if obj["open"] else "closed")
+                elif t == "phone_contacts":       # who this phone may call from its own SIM (kept in memory only)
+                    conn.phone_contacts = phonecalls.parse(obj.get("contacts"))
+                elif t == "call_result":
+                    conn.call_result(obj)
                 elif t == "utterance":            # the phone recognised what was said itself
                     vs = engine.speaker_for_mic(client.id)
                     words = obj.get("text")
