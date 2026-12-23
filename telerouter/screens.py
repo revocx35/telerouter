@@ -7,7 +7,12 @@ saves them, and again when a scheduled task shown on it finishes a run:
 
   {"type": "display", "screen": {...Screen, VNC and camera passwords included...}, "font_family": "<css stack>",
    "tasks": {"<task id>": {"name", "status", "ended", "text", "error", "running"}},
-   "calendars": {"<section id>": {"status", "error", "today", "now", "days": [{"date", "items"}], "todo"}}}
+   "calendars": {"<section id>": {"status", "error", "today", "now", "days": [{"date", "items"}], "todo"}},
+   "usage": {"<section id>": {"enabled", "accounts": [...] | null, "history": {...} | null}}}
+
+Usage sections (0.45) show the Usage page's data (usage.py): subscription limits, read about every `USAGE_REFRESH_S` while
+a screen that shows them is connected, and token history from the database. The device gets percentages, reset times, plan
+names and sums only: no account email, machine name, model or session.
 
 Calendar sections (0.30) show the agenda of a Calendula server that is connected under MCP access -> External MCP
 servers (gateway.py): telerouter calls its read-only tools (get_context, get_agenda, list_calendars, list_tasks) with
@@ -75,8 +80,9 @@ def message(engine: "Engine", client_id: str) -> dict:
     cache = _cal_cache(engine)
     cals = {p.id: cache.get(cal_key(p)) or {"status": "loading", "error": "", "days": [], "todo": []}
             for p in sc.panels if p.kind == "calendar"}
+    usage = {p.id: usage_view(engine, p) for p in sc.panels if p.kind == "usage"}
     return {"type": "display", "screen": sc.model_dump(), "font_family": font_family(sc), "tasks": tasks,
-            "calendars": cals}
+            "calendars": cals, "usage": usage}
 
 
 async def push(engine: "Engine", client_id: str) -> bool:
@@ -384,3 +390,141 @@ async def calendar_loop(engine: "Engine") -> None:
         cache = _cal_cache(engine)
         bad = any(v.get("status") != "ok" for v in cache.values())
         await asyncio.sleep(CAL_RETRY_S if bad else CAL_REFRESH_S)
+
+
+# -- usage sections (0.45) ---------------------------------------------------------------------------------------
+USAGE_REFRESH_S = 600        # each read of the limits starts both CLIs on the host, so not more often
+USAGE_RETRY_S = 60           # while nothing was read because a machine is not connected yet
+USAGE_NAMES = {"codex": "Codex", "claude": "Claude Code"}       # the Usage page's order
+
+
+def _usage_cache(engine: "Engine") -> dict:
+    c = getattr(engine, "screen_usage", None)
+    if c is None:
+        c = engine.screen_usage = {}
+    c.setdefault("accounts", None)
+    c.setdefault("history", {})
+    return c
+
+
+def usage_accounts(accounts: list[dict], old: list[dict] | None = None) -> list[dict]:
+    """read_limits()' accounts -> one block each for the screen, without email and machine names. When a tool's limits
+    could not be read this time, its last known ones stay, marked stale."""
+    out = []
+    for prov, name in USAGE_NAMES.items():
+        mine = [a for a in accounts if a["provider"] == prov]
+        good = [a for a in mine if a["windows"]]
+        if mine and not good:
+            kept = [{**a, "stale": True} for a in old or [] if a["provider"] == prov and a["windows"]]
+            out += kept or [{"provider": prov, "name": name, "plan": "", "credits": 0, "windows": [], "stale": False,
+                             "error": mine[0]["error"] or "No limits reported."}]
+            continue
+        for n, a in enumerate(good, 1):
+            # a spent week blocks the session too, until the week resets (as on the Usage page)
+            week = next((w for w in a["windows"] if w["id"] in ("seven_day", "weekly") and w["used"] >= 100), None)
+            windows = []
+            for w in a["windows"][:8]:
+                v = {k: w[k] for k in ("label", "used", "resets_at", "minutes")}
+                if week and w["kind"] == "session":
+                    own = (w["resets_at"] or 0) if w["used"] >= 100 else 0
+                    v.update(used=100.0, resets_at=max(week["resets_at"] or 0, own) or None, minutes=None)
+                windows.append(v)
+            out.append({"provider": prov, "name": f"{name} {n}" if len(good) > 1 else name, "plan": a["plan"],
+                        "credits": a["credits"], "windows": windows, "stale": False, "error": ""})
+    return out[:8]
+
+
+def usage_history(summary: dict, metric: str) -> dict:
+    """usage.summary() -> totals per tool and one series each for the chart."""
+    win = summary["window"]
+    at = {p: i for i, p in enumerate(win["periods"])}
+    tools: dict[str, dict] = {}
+    for b in summary["buckets"]:
+        t = tools.setdefault(b["provider"], {"cost": 0.0, "tokens": 0, "unpriced": False, "series": [0] * len(at)})
+        tokens = sum(b["tokens"][:4])                    # thinking is part of the output
+        t["cost"] += b["cost"]
+        t["tokens"] += tokens
+        t["unpriced"] = t["unpriced"] or b["unpriced"] > 0
+        if b["period"] in at:
+            t["series"][at[b["period"]]] += tokens if metric == "tokens" else b["cost"]
+    return {"days": win["days"], "metric": metric, "first": win["periods"][0], "last": win["periods"][-1],
+            "tools": [{"provider": p, "name": n, **tools[p]} for p, n in USAGE_NAMES.items() if p in tools]}
+
+
+def usage_view(engine: "Engine", p) -> dict:
+    """What one section shows now, from what was read last (null: not read yet)."""
+    if not engine.store.config.usage.enabled:
+        return {"enabled": False, "accounts": None, "history": None}
+    c = _usage_cache(engine)
+    return {"enabled": True, "accounts": c["accounts"] if p.usage_show != "history" else None,
+            "history": c["history"].get((p.usage_days, p.usage_metric)) if p.usage_show != "limits" else None}
+
+
+def _usage_screens(engine: "Engine", client_id: str | None) -> list[Screen]:
+    """The connected screens with a usage section."""
+    return [s for s in engine.store.config.screens if (client_id is None or s.client_id == client_id)
+            and getattr(engine.clients.get(s.client_id), "display", False) and any(p.kind == "usage" for p in s.panels)]
+
+
+async def refresh_usage(engine: "Engine", client_id: str | None = None) -> None:
+    """Read what the connected screens show and push it where it changed: history first, the limits take a while."""
+    from .usage import UsageError
+    lock = getattr(engine, "_usage_lock", None)
+    if lock is None:
+        lock = engine._usage_lock = asyncio.Lock()
+    async with lock:
+        c, sent = _usage_cache(engine), {}
+
+        async def show():
+            for sc in _usage_screens(engine, client_id):
+                sig = json.dumps(message(engine, sc.client_id)["usage"], sort_keys=True)
+                if sent.get(sc.client_id) != sig:
+                    sent[sc.client_id] = sig
+                    await push(engine, sc.client_id)
+
+        for sc in _usage_screens(engine, client_id):     # what they have now
+            sent[sc.client_id] = json.dumps(message(engine, sc.client_id)["usage"], sort_keys=True)
+        cfg = engine.store.config.usage
+        if not cfg.enabled:
+            if c["accounts"] is not None or c["history"]:                # just turned off: say so once
+                c.update(accounts=None, history={})
+                sent.clear()
+            return await show()
+        panels = [p for sc in _usage_screens(engine, client_id) for p in sc.panels if p.kind == "usage"]
+        wanted = {(p.usage_days, p.usage_metric) for p in panels if p.usage_show != "limits"}
+        if client_id is None:                            # forget what no screen shows any more
+            c["history"] = {k: v for k, v in c["history"].items() if k in wanted}
+        for days in {d for d, _ in wanted}:
+            summary = await engine.usage.summary(days, cfg.no_waste.timezone)
+            if summary["enabled"]:
+                c["history"].update({(d, m): usage_history(summary, m) for d, m in wanted if d == days})
+        await show()
+        if any(p.usage_show != "history" for p in panels):
+            try:
+                got = await engine.usage.read_limits(True, automatic=bool(engine.usage.limits))
+            except UsageError:                           # turned off meanwhile
+                return
+            c["accounts"] = usage_accounts(got["accounts"], c["accounts"])
+            await show()
+
+
+async def _refresh_usage_safely(engine: "Engine", client_id: str | None = None) -> None:
+    try:
+        await refresh_usage(engine, client_id)
+    except Exception:
+        log.exception("usage sections: refresh failed")
+
+
+def usage_soon(engine: "Engine", client_id: str | None = None) -> None:
+    """A screen was saved or connected, or usage tracking was switched: refresh in the background."""
+    if _usage_screens(engine, client_id):
+        engine._spawn(_refresh_usage_safely(engine, client_id))
+
+
+async def usage_loop(engine: "Engine") -> None:
+    await asyncio.sleep(20)                              # let the machines connect first
+    while True:
+        await _refresh_usage_safely(engine)
+        waiting = (engine.store.config.usage.enabled and not engine.usage.limits and _usage_screens(engine, None)
+                   and any(h["conn"] is None or h["conn"].is_closed() for h in engine.usage.hosts().values()))
+        await asyncio.sleep(USAGE_RETRY_S if waiting else USAGE_REFRESH_S)

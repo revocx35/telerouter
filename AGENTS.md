@@ -377,6 +377,11 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   kiosk client to 0.15). Tests: `tests/test_screen_calendar.py` (fake Calendula behind the real gateway).
   The month layout (0.31) starts at this week's Monday on purpose (the owner's Calendula screenshot): don't "fix" it
   to the 1st of the month. It ends at that month's last day (0.31.1, owner: next month's days made it too crowded). Its "+N more" fit must reserve the line before measuring, or the line is clipped.
+- **Usage sections (0.45)**: send only what `usage_accounts`/`usage_history` shape (never the account email, machine
+  names or models). Reading limits starts `claude` and `codex` on the host: keep it to connected displays that show them.
+  A new `display` field must be passed at both `setScreen(...)` calls in the page's JS, in `snapshot()` and in
+  `set_screen()`'s push. Client 0.19 is needed; change the `ui-0.xx` revision in `_sse` with every page change, so an
+  open kiosk page reloads. Tests: `tests/test_screen_usage.py`.
 - **RTSP cameras (0.24, `camera.py`)**: ffmpeg's stderr and its "Impossible to open '<url>'" line contain the camera
   password: never log stderr, only `_why(redact(...))`. Never put the URL with credentials on ffmpeg's command line:
   it goes through the 0600 ffconcat file (`-f concat -safe 0 -protocol_whitelist file,rtsp,...`). Checked with real
@@ -478,11 +483,15 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.44.0, 2026-12-23)
+## Status (v0.45.0, 2026-12-23)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.45.0 + client 0.19.0 (2026-12-23, owner: "add support for usage viewer in smart screens so i can view my codex and
+claude usage"): *Usage* section for smart display home screens (ARCHITECTURE §3.3). 6 new tests; 479 pass. Page checked in
+Chromium at 1280x800 in six sizes, the editor at 1280 and 390 px.
 
 0.44.0 (2026-12-23, owner: "add an feature called no waste tasks ... the user sets an amount of usage they want to have
 left ... at the end of the week and a starting day"): Usage page tab *No waste* (ARCHITECTURE §4.6). The task cards and

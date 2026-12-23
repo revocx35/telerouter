@@ -155,7 +155,7 @@ FINISHED or 60 s, 16 connections max, 8 KiB request head, no other paths.
 | server -> client | binary | audio to play, 16 kHz mono PCM16 LE, ~100 ms chunks |
 | server -> client | `{"type":"state","state":...}` | idle, listening, thinking, speaking, ringing, call |
 | server -> client | `{"type":"flush"}` | drop queued playback now (barge-in, call ended) |
-| server -> client | `{"type":"display","screen","font_family","tasks","calendars"}` | (hello `"display": true`, 0.23) the smart display's settings + home screen; sent on connect, on save, when a shown task runs and when a shown agenda changes (0.30) |
+| server -> client | `{"type":"display","screen","font_family","tasks","calendars","usage"}` | (hello `"display": true`, 0.23) the smart display's settings + home screen; sent on connect, on save, when a shown task runs and when a shown agenda changes (0.30) |
 | client -> server | `{"type":"display_size","width","height"}` | (display clients) the page's size, for the layout editor's aspect ratio |
 | server -> client | `{"type":"ping"}` / `{"type":"config","volume","server_version","client_id","name","assistant","language","features"}` | keep-alive, settings, which device this is; `features: ["utterance"]` since 0.16; `assistant` = the name of the agent that answers this speaker (0.19, for the smart display) |
 
@@ -233,7 +233,8 @@ or a custom installed font name, weight, colour, date/seconds/12 h) and up to 12
 x/y/w/h in % of the screen: `web` (a sandboxed iframe, optional reload and zoom), `vnc` (host/port/password/fps/fit),
 `rtsp` (0.24: `rtsp_url` without credentials + `username` + `password`; a pasted `rtsp://user:pass@…` is split by
 `ScreenPanel._split_rtsp`, in the browser too) `task` (a scheduled task's last successful `reply` + the newest error) or `calendar` (0.30: `mcp_server` = an
-`ExternalMcpServer` id, `days` 1-31, `show_todo`, `view` agenda|month). The server sends the whole thing as one
+`ExternalMcpServer` id, `days` 1-31, `show_todo`, `view` agenda|month) or `usage` (0.45: `usage_show` both|limits|history,
+`usage_days` 1|7|30|90, `usage_metric` cost|tokens). The server sends the whole thing as one
 `display` message on hello, on `PUT /api/screens/{client_id}`, and when a run of a shown task starts or ends
 (`Scheduler._screens` -> `screens.task_changed`). Positions are percentages so one layout fits any resolution; the
 page reports its size (`/size` -> `display_size`) so the web editor (*Screens* page, pointer-event drag/resize,
@@ -254,6 +255,14 @@ items whose end is before the device's local time. `view: month` (0.31, client 0
 the next month), sends `month` = that month (the title; earlier days of this week are dimmed, the last row is padded
 with blank cells) and leaves out the To do list; the page draws
 Calendula's dark month view with fixed Calendula colours and fits each day's items after layout ("+N more").
+
+**Usage sections** (server 0.45, client 0.19): `screens.usage_loop` (10 min; 1 min while no limits were read because a
+machine is not connected) and `usage_soon` (screen saved or connected, tracking switched) run `refresh_usage`, which does
+nothing unless a *connected* display has such a section. It reads the history with `Usage.summary` (time zone
+`usage.no_waste.timezone`), pushes, then the limits with `Usage.read_limits` (starts both CLIs, up to 90 s) and pushes
+again, each time only if the section's data changed. `usage_accounts` / `usage_history` drop the account email, machine
+names, models and sessions. If a tool's limits can't be read, the last known ones stay, marked `stale` ("not updated"). The
+client re-checks every field (`clean_usage`); the page counts down to the resets itself.
 
 On the client, `Display.set_screen` keeps the VNC credentials in the process (`_vnc_cfg`) and gives the page only
 `clean_screen()` (no passwords, numbers clamped, only http(s) frames). VNC viewers (`vnc.py`: RFB 3.3-3.8, security
@@ -706,7 +715,7 @@ Token history and subscription limits of Claude Code and Codex, off until `confi
 * **Cost** is worked out when the page asks, so a new price applies to the past too. Rules (`price()`): cache reads,
   5-minute and 1-hour cache writes, Fast mode, long-context tiers; owner prices and model mappings win. Checked
   against T3 Code on 24,000 real records: same tokens and cost for every model.
-* **Limits**, only when someone opens the tab (5 min cache): `claude -p` with a `get_usage` control request (no hooks,
+* **Limits**, only when someone opens the tab (5 min cache) or a connected smart display shows them (§3.3, every 10 min): `claude -p` with a `get_usage` control request (no hooks,
   settings, tools, MCP servers or saved session) and `codex app-server` with `account/rateLimits/read`. Neither runs a
   model. Claude Code's answer has no banked reset credits (`cedar_ember` is null, and Anthropic's endpoint refuses other
   clients with `ineligible_reason: surface`; do not imitate Claude Code's user agent to get them). Where T3 Code runs on

@@ -1202,6 +1202,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                 "tasks": [{"id": t.id, "name": t.name} for t in cfg.tasks],
                 "calendars": [{"id": x.id, "name": x.name, "enabled": x.enabled,
                                "status": engine.gateway.info(x.id)["status"]} for x in cfg.external_mcp],
+                "usage": cfg.usage.enabled,
                 "fonts": [{"id": k, "family": v} for k, v in FONTS.items()],
                 "defaults": Screen(client_id="").model_dump(exclude={"client_id"})}
 
@@ -1236,6 +1237,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         store.save()
         sent = await screensmod.push(engine, cid)
         screensmod.calendar_soon(engine, cid)
+        screensmod.usage_soon(engine, cid)
         log.info("screen '%s' saved (%d sections)%s", c.name, len(new.panels), ", sent to the device" if sent else "")
         return {**screen_out(c), "sent": sent}
 
@@ -2392,6 +2394,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                     if conn.display:
                         await conn.send_json(screensmod.message(engine, client.id))
                         screensmod.calendar_soon(engine, client.id)
+                        screensmod.usage_soon(engine, client.id)
                     if conn.display or (conn.agent_events and conn.client.agent_approvals):
                         await engine.mcp.show_open_approvals(conn)
                         await engine.events.replay(conn)
@@ -2464,6 +2467,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         cfg.usage.enabled = body.enabled
         store.save()
         log.info("usage tracking turned %s", "on" if body.enabled else "off")
+        screensmod.usage_soon(engine)
         return {"ok": True}
 
     @app.put("/api/usage/prices")

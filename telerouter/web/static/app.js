@@ -527,8 +527,11 @@ async function speakers(main) {
 // ---------------------------------------------------------------------------------------------- screens
 // Smart displays: a speaker device whose client serves the display page (client >= 0.12). Its home screen is a
 // clock plus sections (website / VNC / a scheduled task's summary), placed in percent of the screen.
-const PANEL_KINDS = [["rtsp", "Camera (RTSP)"], ["web", "Website"], ["vnc", "VNC (remote screen, NVR)"], ["task", "Scheduled task summary"], ["calendar", "Calendar (Calendula)"]];
-const PANEL_LABEL = { web: "Website", vnc: "VNC", rtsp: "Camera", task: "Task summary", calendar: "Calendar" };
+const PANEL_KINDS = [["rtsp", "Camera (RTSP)"], ["web", "Website"], ["vnc", "VNC (remote screen, NVR)"], ["task", "Scheduled task summary"], ["calendar", "Calendar (Calendula)"], ["usage", "Usage (Claude Code, Codex)"]];
+const PANEL_LABEL = { web: "Website", vnc: "VNC", rtsp: "Camera", task: "Task summary", calendar: "Calendar", usage: "Usage" };
+const PANEL_USAGE_DAYS = [[1, "Past 24 hours"], [7, "7 days"], [30, "30 days"], [90, "90 days"]];
+
+const oldClient = (v, major, minor) => { const [a, b] = (v || "").split(".").map(Number); return !!v && (a < major || (a === major && b < minor)); };
 
 async function screensPage(main, rest) {
   const d = await api("GET", "/api/screens");
@@ -593,6 +596,7 @@ async function screensPage(main, rest) {
       const m = d.calendars.find(x => x.id === p.mcp_server);
       return m ? `${m.name} · ${p.view === "month" ? "month" : p.days === 1 ? "today" : p.days + " days"}` : "pick the calendar server";
     }
+    if (p.kind === "usage") return [p.usage_show !== "history" ? "limits" : "", p.usage_show !== "limits" ? PANEL_USAGE_DAYS.find(x => x[0] === p.usage_days)[1].toLowerCase() : ""].filter(Boolean).join(" · ");
     const t = d.tasks.find(x => x.id === p.task_id);
     return t ? t.name : "pick a task";
   }
@@ -665,7 +669,7 @@ async function screensPage(main, rest) {
       if (!i.name) return;
       let v = i.type === "checkbox" ? i.checked : i.type === "number" || i.type === "range" ? Number(i.value) : i.value;
       if ((i.type === "number" || i.type === "range") && (i.value === "" || isNaN(v))) return;
-      if (i.name === "weight") v = Number(v);
+      if (i.name === "weight" || i.name === "usage_days") v = Number(v);
       target[i.name] = v;
       if (i.dataset.mirror) { const m = $(`input[name=${i.dataset.mirror}]`, form); if (m) m.value = i.value; }
       if (after) after(i.name);
@@ -725,6 +729,15 @@ async function screensPage(main, rest) {
         field("Days to show", num("days", p.days, { min: 1, max: 31 }), "Today and the days after it. Empty days after today are left out.")]),
       field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 }), p.view === "month" ? "About 1.3 suits a month grid." : ""),
       p.view === "month" ? null : el("div", { class: "row" }, chk("show_todo", p.show_todo, "Also list tasks that are not on a day yet (To do)"))]
+      : p.kind === "usage" ? [
+      field("Show", sel("usage_show", p.usage_show, [["both", "Limits and history"], ["limits", "Only what is left of the limits"], ["history", "Only the history"]]),
+        !d.usage ? "Usage tracking is off: turn it on under Usage, or this section stays empty."
+          : oldClient(cur.client_version, 0, 19) ? "This screen's speaker client must be updated to 0.19 or newer to show this section."
+          : "The same numbers as the Usage page. Limits are read every 10 minutes while the screen is connected; no account email is sent to it."),
+      ...(p.usage_show === "limits" ? [] : [
+        field("History of", sel("usage_days", p.usage_days, PANEL_USAGE_DAYS)),
+        field("Chart", sel("usage_metric", p.usage_metric, [["cost", "Cost"], ["tokens", "Tokens"]]))]),
+      field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 }))]
       : [
       field("Scheduled task", sel("task_id", p.task_id, [["", "pick a task…"], ...d.tasks.map(t => [t.id, t.name])]), "Shows the summary of its last successful run and updates after every run. Long summaries scroll slowly."),
       field("Text size (% of the screen height)", num("font_size", p.font_size, { min: 0.8, max: 10, step: 0.1 }))];
@@ -738,6 +751,7 @@ async function screensPage(main, rest) {
       el("p", { class: "hint" }, "Drag the section to move it; drag its bottom-right corner to resize it."));
     bind(f, p, name => {
       if (name === "password") p.password_set = false;
+      if (name === "usage_show") setTimeout(drawProps);
       if (name === "view") {               // a month grid needs smaller text and room: redraw the fields
         if (p.view === "month" && p.font_size >= 2) { p.font_size = 1.3; if (p.w < 50) { p.w = Math.min(60, 100 - p.x); p.h = Math.min(70, 100 - p.y); } }
         if (p.view === "agenda" && p.font_size < 2) p.font_size = 2.4;
@@ -766,7 +780,9 @@ async function screensPage(main, rest) {
     const n = sc.panels.length;
     const p = { id, kind, title: "", x: clamp(4 + n * 3, 0, 60), y: clamp(6 + n * 3, 0, 60), w: 36, h: 36, font_size: 2.4,
       url: "", refresh_minutes: 0, zoom: 100, host: "", port: 5900, password: "", fps: 2, fit: "contain", task_id: "",
-      rtsp_url: "", username: "", mcp_server: "", days: 7, show_todo: true, view: "month" };
+      rtsp_url: "", username: "", mcp_server: "", days: 7, show_todo: true, view: "month",
+      usage_show: "both", usage_days: 7, usage_metric: "cost" };
+    if (kind === "usage") p.font_size = 2;
     if (kind === "task" && d.tasks.length) p.task_id = d.tasks[0].id;
     if (kind === "calendar") {
       const m = d.calendars.find(x => /calend/i.test(x.name)) || (d.calendars.length === 1 ? d.calendars[0] : null);

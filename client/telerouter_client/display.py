@@ -14,7 +14,8 @@ The data comes from the speaker's own WebSocket session (hello `"transcript": tr
 
 Home screen (client 0.12, server 0.23): the server sends the screen's settings and layout (`display` message:
 clock position/size/font, sections showing a website, a VNC server, a scheduled task's last summary or (client
-0.15, server 0.30) a Calendula agenda the server reads and sends as plain data). Website
+0.15, server 0.30) a Calendula agenda or (client 0.19, server 0.45) the usage of Claude Code and Codex, which the
+server reads and sends as plain data). Website
 sections are frames: only their origins are allowed (`frame-src`), sandboxed, no referrer. VNC and camera (RTSP)
 sections are viewed by this client itself (vnc.py, camera.py) and handed to the page as PNG/JPEG pictures on
 `/feed/<section id>`; their credentials never reach the page. The VNC
@@ -91,7 +92,7 @@ def clean_screen(sc) -> dict | None:
         "panels": [],
     }
     for p in (sc.get("panels") or [])[:MAX_PANELS]:
-        if not isinstance(p, dict) or p.get("kind") not in ("web", "vnc", "rtsp", "task", "calendar"):
+        if not isinstance(p, dict) or p.get("kind") not in ("web", "vnc", "rtsp", "task", "calendar", "usage"):
             continue
         pid = str(p.get("id") or "")
         if not PANEL_ID_RE.match(pid):
@@ -111,6 +112,8 @@ def clean_screen(sc) -> dict | None:
         elif p["kind"] == "calendar":
             q.update(days=int(_num(p.get("days"), 1, 31, 7)), show_todo=p.get("show_todo") is not False,
                      view="month" if p.get("view") == "month" else "agenda")
+        elif p["kind"] == "usage":
+            q.update(usage_show=p.get("usage_show") if p.get("usage_show") in ("limits", "history") else "both")
         else:
             q.update(task_id=str(p.get("task_id") or "")[:32])
         out["panels"].append(q)
@@ -149,6 +152,45 @@ def clean_calendars(cals) -> dict:
                        "server": _s(v.get("server"), 64), "today": _s(v.get("today"), 10), "now": _s(v.get("now"), 16),
                        "month": _s(v.get("month"), 7) if re.match(r"^\d{4}-\d{2}$", _s(v.get("month"), 7)) else "",
                        "days": days, "todo": todo}
+    return out
+
+
+def _ms(v) -> int | None:
+    return int(v) if type(v) in (int, float) and 0 < v < 1e14 else None
+
+
+def clean_usage(usage) -> dict:
+    """The server's usage per section, reduced to the plain fields the page draws."""
+    def rows(v, n):
+        return [x for x in v[:n] if isinstance(x, dict)] if isinstance(v, list) else []
+
+    def tool(x):
+        return {"provider": x["provider"], "name": _s(x.get("name"), 40)}
+
+    out = {}
+    for k, v in list(usage.items())[:MAX_PANELS] if isinstance(usage, dict) else []:
+        if not isinstance(v, dict) or not PANEL_ID_RE.match(str(k)):
+            continue
+        accounts, history = None, None
+        if isinstance(v.get("accounts"), list):
+            accounts = [{**tool(a), "plan": _s(a.get("plan"), 60), "credits": int(_num(a.get("credits"), 0, 99, 0)),
+                         "stale": a.get("stale") is True, "error": _s(a.get("error"), 200),
+                         "windows": [{"label": _s(w.get("label"), 60), "used": _num(w.get("used"), 0, 100, 0),
+                                      "resets_at": _ms(w.get("resets_at")), "minutes": _ms(w.get("minutes"))}
+                                     for w in rows(a.get("windows"), 8)]}
+                        for a in rows(v["accounts"], 8) if a.get("provider") in ("codex", "claude")]
+        h = v.get("history")
+        if isinstance(h, dict):
+            ends = {e: h.get(e) if _ms(h.get(e)) or re.match(r"^\d{4}-\d{2}-\d{2}$", _s(h.get(e), 11)) else None
+                    for e in ("first", "last")}
+            history = {**ends, "days": int(_num(h.get("days"), 1, 90, 7)),
+                       "metric": "tokens" if h.get("metric") == "tokens" else "cost",
+                       "tools": [{**tool(t), "cost": _num(t.get("cost"), 0, 1e12, 0), "tokens": _num(t.get("tokens"), 0, 1e18, 0),
+                                  "unpriced": t.get("unpriced") is True,
+                                  "series": [_num(x, 0, 1e18, 0) for x in t["series"][:90]]
+                                  if isinstance(t.get("series"), list) else []}
+                                 for t in rows(h.get("tools"), 2) if t.get("provider") in ("codex", "claude")]}
+        out[str(k)] = {"enabled": v.get("enabled") is True, "accounts": accounts, "history": history}
     return out
 
 
@@ -203,6 +245,7 @@ class Display:
         self.font_family = ""
         self.tasks: dict = {}
         self.calendars: dict = {}
+        self.usage: dict = {}
         self._feed_cfg: dict[str, tuple] = {}    # section id -> viewer key (with credentials): stays in this process
         self.feeds: dict = {}                    # section id -> VncViewer / RtspViewer (only while a page is open)
         self.size: tuple[int, int] | None = None
@@ -217,7 +260,7 @@ class Display:
     def snapshot(self) -> dict:
         return {"type": "snapshot", "name": self.name, "assistant": self.assistant, "connected": self.connected,
                 "state": self.state, "turns": self.turns, "partial": self.partial, "screen": self.screen, "font_family": self.font_family,
-                "tasks": self.tasks, "calendars": self.calendars, "frames": self.frame_origins(),
+                "tasks": self.tasks, "calendars": self.calendars, "usage": self.usage, "frames": self.frame_origins(),
                 "approval": self._approval_ev(), "activity": self.activity_text()}
 
     # -- call approval -----------------------------------------------------------------------------
@@ -271,6 +314,7 @@ class Display:
                                     "running": v.get("running") is True}
                       for k, v in list(tasks.items())[:MAX_PANELS] if isinstance(v, dict)}
         self.calendars = clean_calendars(msg.get("calendars"))
+        self.usage = clean_usage(msg.get("usage"))
         cfg = {}
         for p in (sc.get("panels") or [])[:MAX_PANELS] if isinstance(sc, dict) else []:
             if not isinstance(p, dict) or not PANEL_ID_RE.match(str(p.get("id") or "")):
@@ -285,7 +329,7 @@ class Display:
         self._feed_cfg = cfg
         self._sync_feeds()
         self._push({"type": "screen", "screen": self.screen, "font_family": self.font_family, "tasks": self.tasks,
-                    "calendars": self.calendars, "frames": self.frame_origins()})
+                    "calendars": self.calendars, "usage": self.usage, "frames": self.frame_origins()})
 
     def _sync_feeds(self) -> None:
         """Run a viewer per VNC/camera section while a page is open; stop the others."""
@@ -582,7 +626,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.18"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.19"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -688,6 +732,39 @@ body.active #home { opacity:0; }
 .cal-it.deadline .cal-x::before { content:"Due: "; color:var(--think); }
 .cal-none { color:var(--dim); font-size:.9em; margin:.1em 0 .2em; }
 .cal-err { color:var(--off); font-size:.85em; margin-bottom:.5em; }
+/* usage: limits (a line per window) and history (totals + a chart) of Claude Code and Codex */
+.usage { --claude:#d97757; --codex:#fff; }
+.usage .wrap { position:absolute; inset:0; padding:.7em 1em; display:flex; flex-direction:column; gap:.8em; overflow:hidden;
+  line-height:1.3; }
+.us-cols { flex:none; display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap:.8em 2em; }
+.us-head { display:flex; align-items:center; gap:.5em; font-weight:600; white-space:nowrap; overflow:hidden; margin-bottom:.15em; }
+.us-head small { font-weight:400; font-size:.8em; color:var(--dim); overflow:hidden; text-overflow:ellipsis; }
+.us-head small.warn { color:var(--think); }
+.us-head .sum { margin-left:auto; font-variant-numeric:tabular-nums; }
+.us-mark { flex:none; width:1em; height:1em; }
+.us-mark.claude { fill:var(--claude); }
+.us-mark.codex { fill:var(--codex); }
+.us-win { display:grid; grid-template-columns:4.6em minmax(2em, 1fr) 4.6em 4.4em; align-items:center; gap:.5em;
+  font-variant-numeric:tabular-nums; white-space:nowrap; }
+.us-win .l { color:var(--dim); font-size:.9em; overflow:hidden; text-overflow:ellipsis; }
+.us-win b { text-align:right; font-weight:600; }
+.us-win b.low { color:var(--think); }
+.us-win b.out { color:var(--off); }
+.us-win small { color:var(--dim); font-size:.85em; text-align:right; }
+.us-bar { position:relative; height:.7em; border-radius:.35em; background:rgba(255,255,255,.1); overflow:hidden; }
+.us-bar i { position:absolute; left:0; top:0; bottom:0; border-radius:.35em; }
+.us-bar i.claude { background:var(--claude); }
+.us-bar i.codex { background:var(--codex); }
+.us-bar u { position:absolute; top:0; bottom:0; width:.2em; margin-left:-.1em; background:var(--accent); }
+.us-note { color:var(--dim); }
+.us-chart { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+.us-chart svg { flex:1; min-height:0; width:100%; display:block; }
+.us-chart path { stroke-width:.2vh; stroke-linejoin:round; }
+.us-chart .claude { stroke:var(--claude); fill:var(--claude); }
+.us-chart .codex { stroke:var(--codex); fill:var(--codex); }
+.us-chart .line { fill:none; }
+.us-chart .area { stroke:none; fill-opacity:.12; }
+.us-axis { flex:none; display:flex; justify-content:space-between; color:var(--dim); font-size:.8em; }
 /* month grid: Calendula's month view (dark theme) */
 .panel.mview > h3 { text-transform:none; letter-spacing:0; font-size:2.6vh; font-weight:600; color:var(--fg);
   padding:1.2vh 1.6vh 1vh; }
@@ -794,7 +871,7 @@ JS = r"""
   var ask = null, askTimer = 0;
   var clockEl = document.getElementById("clock"), panelsEl = document.getElementById("panels");
   var state = "offline", turns = [], lastActivity = 0, assistant = "Assistant", partial = "";
-  var screen = DEFAULT, tasks = {}, calendars = {}, built = {};          // built: section id -> { key, root, update, stop }
+  var screen = DEFAULT, tasks = {}, calendars = {}, usage = {}, built = {};          // built: section id -> { key, root, update, stop }
   var frames = null;           // the websites' origins this page's CSP (frame-src) was served with
 
   function el(tag, cls, text) {
@@ -920,6 +997,7 @@ JS = r"""
     if (p.kind === "web") return web(p, root, bodyEl);
     if (p.kind === "vnc" || p.kind === "rtsp") return feed(p, root, bodyEl);
     if (p.kind === "calendar") return calendar(p, root, bodyEl, head, small);
+    if (p.kind === "usage") return usageSection(p, root, bodyEl);
     return task(p, root, bodyEl, head, small);
   }
 
@@ -1188,6 +1266,120 @@ JS = r"""
     return { root: root, update: update, stop: function () { clearInterval(timer); window.removeEventListener("resize", onResize); } };
   }
 
+  // ---- usage of Claude Code and Codex: marks, colors and wording as on the web UI's Usage page (after T3 Code's)
+  var MARKS = { codex: ["100 100 411 411", "M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.0496 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z"],
+                claude: ["0 0 256 257", "m50.228 170.321 50.357-28.257.843-2.463-.843-1.361h-2.462l-8.426-.518-28.775-.778-24.952-1.037-24.175-1.296-6.092-1.297L0 125.796l.583-3.759 5.12-3.434 7.324.648 16.202 1.101 24.304 1.685 17.629 1.037 26.118 2.722h4.148l.583-1.685-1.426-1.037-1.101-1.037-25.147-17.045-27.22-18.017-14.258-10.37-7.713-5.25-3.888-4.925-1.685-10.758 7-7.713 9.397.649 2.398.648 9.527 7.323 20.35 15.75L94.817 91.9l3.889 3.24 1.555-1.102.195-.777-1.75-2.917-14.453-26.118-15.425-26.572-6.87-11.018-1.814-6.61c-.648-2.723-1.102-4.991-1.102-7.778l7.972-10.823L71.42 0 82.05 1.426l4.472 3.888 6.61 15.101 10.694 23.786 16.591 32.34 4.861 9.592 2.592 8.879.973 2.722h1.685v-1.556l1.36-18.211 2.528-22.36 2.463-28.776.843-8.1 4.018-9.722 7.971-5.25 6.222 2.981 5.12 7.324-.713 4.73-3.046 19.768-5.962 30.98-3.889 20.739h2.268l2.593-2.593 10.499-13.934 17.628-22.036 7.778-8.749 9.073-9.657 5.833-4.601h11.018l8.1 12.055-3.628 12.443-11.342 14.388-9.398 12.184-13.48 18.147-8.426 14.518.778 1.166 2.01-.194 30.46-6.481 16.462-2.982 19.637-3.37 8.88 4.148.971 4.213-3.5 8.62-20.998 5.184-24.628 4.926-36.682 8.685-.454.324.519.648 16.526 1.555 7.065.389h17.304l32.21 2.398 8.426 5.574 5.055 6.805-.843 5.184-12.962 6.611-17.498-4.148-40.83-9.721-14-3.5h-1.944v1.167l11.666 11.406 21.387 19.314 26.767 24.887 1.36 6.157-3.434 4.86-3.63-.518-23.526-17.693-9.073-7.972-20.545-17.304h-1.36v1.814l4.73 6.935 25.017 37.59 1.296 11.536-1.814 3.76-6.481 2.268-7.13-1.297-14.647-20.544-15.1-23.138-12.185-20.739-1.49.843-7.194 77.448-3.37 3.953-7.778 2.981-6.48-4.925-3.436-7.972 3.435-15.749 4.148-20.544 3.37-16.333 3.046-20.285 1.815-6.74-.13-.454-1.49.194-15.295 20.999-23.267 31.433-18.406 19.702-4.407 1.75-7.648-3.954.713-7.064 4.277-6.286 25.47-32.405 15.36-20.092 9.917-11.6-.065-1.686h-.583L44.07 198.125l-12.055 1.555-5.185-4.86.648-7.972 2.463-2.593 20.35-13.999-.064.065Z"] };
+  function svg(tag, attrs) {
+    var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    return e;
+  }
+  function usageHead(t) {
+    var h = el("div", "us-head"), m = svg("svg", { viewBox: MARKS[t.provider][0], "class": "us-mark " + t.provider });
+    m.appendChild(svg("path", { d: MARKS[t.provider][1], "fill-rule": "evenodd" }));
+    h.appendChild(m);
+    h.appendChild(el("span", "", t.name));
+    return h;
+  }
+  function short(v) {
+    if (v < 1000) return String(Math.round(v));
+    var s = v / 1000, i = 0;
+    while (Number(s.toFixed(s >= 100 ? 0 : 1)) >= 1000 && i < 3) { s /= 1000; i++; }
+    return s.toFixed(s >= 100 ? 0 : 1).replace(/\.0$/, "") + "KMBT"[i];
+  }
+  function usd(v) { return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function duration(ms) {
+    var m = Math.max(1, Math.floor(ms / 60000)), d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60);
+    return d ? d + "d " + h + "h" : h ? h + "h " + m % 60 + "m" : m + "m";
+  }
+
+  function usageLimits(accounts, now) {
+    var cols = el("div", "us-cols");
+    accounts.forEach(function (a) {
+      var box = el("div", ""), h = usageHead(a);
+      var extra = [a.plan, a.credits ? a.credits + (a.credits === 1 ? " reset credit" : " reset credits") : ""];
+      h.appendChild(el("small", a.stale ? "warn" : "", a.stale ? "not updated" : extra.filter(Boolean).join(" · ")));
+      box.appendChild(h);
+      if (!a.windows.length) box.appendChild(el("div", "us-note", a.error || "No limits reported."));
+      a.windows.forEach(function (w) {
+        var left = Math.round(100 - w.used), row = el("div", "us-win"), bar = el("div", "us-bar"), fill = el("i", a.provider);
+        row.appendChild(el("span", "l", w.label));
+        fill.style.width = left + "%";
+        bar.appendChild(fill);
+        if (w.resets_at && w.minutes && w.resets_at > now) {      // where an even pace would be now
+          var even = el("u", "");
+          even.style.left = Math.min(99, Math.max(1, (w.resets_at - now) / (w.minutes * 600))) + "%";
+          bar.appendChild(even);
+        }
+        row.appendChild(bar);
+        row.appendChild(el("b", left <= 0 ? "out" : left <= 15 ? "low" : "", left + "% left"));
+        row.appendChild(el("small", "", !w.resets_at ? "" : w.resets_at <= now ? "resets now" : duration(w.resets_at - now)));
+        box.appendChild(row);
+      });
+      cols.appendChild(box);
+    });
+    return cols;
+  }
+
+  function usageHistory(h, wrap) {
+    var cols = el("div", "us-cols"), peak = 0, fmt = h.metric === "tokens" ? short : usd;
+    h.tools.forEach(function (t) {
+      var head = usageHead(t);
+      head.appendChild(el("small", "", short(t.tokens) + " tokens" + (t.unpriced ? " · some without a price" : "")));
+      head.appendChild(el("span", "sum", usd(t.cost)));
+      cols.appendChild(head);
+      peak = Math.max.apply(null, t.series.concat(peak));
+    });
+    wrap.appendChild(cols);
+    if (!h.tools.length) cols.appendChild(el("div", "us-note", "No usage in this time."));
+    if (!peak) return;
+    var chart = el("div", "us-chart"), g = svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none" });
+    h.tools.forEach(function (t) {
+      var n = t.series.length, line = t.series.map(function (v, i) {
+        return (i ? "L" : "M") + (n > 1 ? i / (n - 1) * 100 : 50).toFixed(2) + " " + (98 - v / peak * 95).toFixed(2);
+      }).join("");
+      if (n < 2) return;
+      g.appendChild(svg("path", { d: line + "L100 98L0 98Z", "class": "area " + t.provider }));
+      g.appendChild(svg("path", { d: line, "class": "line " + t.provider, "vector-effect": "non-scaling-stroke" }));
+    });
+    function name(x) {
+      return typeof x === "number" ? pad(new Date(x).getHours()) + ":" + pad(new Date(x).getMinutes())
+        : x ? new Date(x + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "short" }) : "";
+    }
+    var axis = el("div", "us-axis");
+    axis.appendChild(el("span", "", name(h.first)));
+    axis.appendChild(el("span", "", "peak " + fmt(peak) + (h.days === 1 ? " in an hour" : " in a day")));
+    axis.appendChild(el("span", "", h.days === 1 ? "now" : "today"));
+    chart.appendChild(g);
+    chart.appendChild(axis);
+    wrap.appendChild(chart);
+  }
+
+  function usageSection(p, root, box) {
+    var wrap = el("div", "wrap"), last = "";
+    wrap.style.fontSize = p.font_size + "vh";
+    box.appendChild(wrap);
+    function update() {
+      var u = usage[p.id] || { enabled: true, accounts: null, history: null }, now = Date.now();
+      var sig = JSON.stringify(u) + Math.floor(now / 30000);       // the countdowns move on
+      if (sig === last) return;
+      last = sig;
+      while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      if (!u.enabled) { wrap.appendChild(el("div", "us-note", "Usage tracking is off in telerouter.")); return; }
+      if (p.usage_show !== "history") {
+        if (!u.accounts) wrap.appendChild(el("div", "us-note", "Reading the limits…"));
+        else if (!u.accounts.length) wrap.appendChild(el("div", "us-note", "No limits: no connected machine has Claude Code or Codex."));
+        else wrap.appendChild(usageLimits(u.accounts, now));
+      }
+      if (p.usage_show !== "limits") {
+        if (u.history) usageHistory(u.history, wrap);
+        else wrap.appendChild(el("div", "us-note", "Loading the history…"));
+      }
+    }
+    var timer = setInterval(update, 30000);
+    return { root: root, update: update, stop: function () { clearInterval(timer); } };
+  }
+
   function localNow() {
     var d = new Date();
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
@@ -1215,10 +1407,11 @@ JS = r"""
     }
   }, 50);
 
-  function setScreen(sc, fontFamily, tk, cals) {
+  function setScreen(sc, fontFamily, tk, cals, us) {
     screen = sc || DEFAULT;
     tasks = tk || {};
     calendars = cals || {};
+    usage = us || {};
     applyScreen(fontFamily);
   }
 
@@ -1268,7 +1461,7 @@ JS = r"""
       partial = ev.partial || "";
       if (frames === null) frames = (ev.frames || []).join(" ");
       else if ((ev.frames || []).join(" ") !== frames) { location.reload(); return; }
-      setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars);
+      setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars, ev.usage);
       renderTurns();
       setState(ev.connected ? ev.state : "offline");
       showAsk(ev.approval || null);
@@ -1277,7 +1470,7 @@ JS = r"""
     } else if (ev.type === "screen") {
       // a website from a new origin needs a new CSP: load the page again (it is served with the new one)
       if (frames !== null && (ev.frames || []).join(" ") !== frames) { location.reload(); return; }
-      setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars);
+      setScreen(ev.screen, ev.font_family, ev.tasks, ev.calendars, ev.usage);
     } else if (ev.type === "name") {
       nameEl.textContent = ev.name || "telerouter";
       assistant = ev.assistant || "Assistant";

@@ -1053,7 +1053,7 @@ class ScreenClock(BaseModel):
 class ScreenPanel(BaseModel):
     """One section of the home screen."""
     id: str = Field(default_factory=new_id)
-    kind: Literal["web", "vnc", "rtsp", "task", "calendar"] = "web"
+    kind: Literal["web", "vnc", "rtsp", "task", "calendar", "usage"] = "web"
     title: str = ""                                      # shown above the section ("" = none)
     x: float = Field(default=5.0, ge=0, le=100)          # top-left corner and size, % of the screen
     y: float = Field(default=5.0, ge=0, le=100)
@@ -1080,6 +1080,10 @@ class ScreenPanel(BaseModel):
     days: int = Field(default=7, ge=1, le=31)            # today and the days after it
     show_todo: bool = True                               # also list open tasks that are not on a day yet
     view: Literal["agenda", "month"] = "agenda"          # a day list, or the month grid (Calendula's month view)
+    # usage: what is left of the Claude Code / Codex limits and what was used (usage.py)
+    usage_show: Literal["both", "limits", "history"] = "both"
+    usage_days: Literal[1, 7, 30, 90] = 7
+    usage_metric: Literal["cost", "tokens"] = "cost"     # what the chart draws
 
     @field_validator("id")
     @classmethod

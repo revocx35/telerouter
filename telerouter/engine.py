@@ -75,6 +75,7 @@ class Engine:
         self.mcp = McpServer(self)
         self.gateway = Gateway(self)
         self.screen_calendars: dict = {}          # calendar sections' agendas (screens.py)
+        self.screen_usage: dict = {}              # usage sections' limits and history (screens.py)
         from .gmail import Gmail
         self.gmail = Gmail(self)
         from .browser import GoogleBrowser
@@ -125,6 +126,7 @@ class Engine:
         self._spawn(self.gateway.loop())
         from . import screens
         self._spawn(screens.calendar_loop(self))
+        self._spawn(screens.usage_loop(self))
         self.scheduler.resume()
         self._spawn(self.scheduler.loop())
         self._spawn(self.usage.loop())

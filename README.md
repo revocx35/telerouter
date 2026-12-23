@@ -187,6 +187,10 @@ and drag/resize them:
   **Layout: Month** (server 0.31, client 0.16) draws it like Calendula's month view: Monday-Sunday, from this week to
   the end of the month (no weeks of the next month, so days stay tall), today circled, all-day events as coloured bars, timed events with a dot and their time,
   tasks with a circle, deadlines with a red flag, "+N more" when a day is full. **Agenda** is the day list.
+- **Usage (Claude Code, Codex)** (server 0.45, client 0.19) - what is left of each subscription's limits with the time
+  until they reset and a mark where an even pace would be, and/or cost and tokens of the past 24 hours, 7, 30 or 90 days
+  with a chart. Same numbers as the **Usage** page, which must be turned on. Limits are read every 10 minutes while the
+  screen is connected. The screen never gets the account's email, machine names or models.
 
 Saving sends the layout to the screen at once.
 
