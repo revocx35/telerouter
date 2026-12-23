@@ -363,7 +363,8 @@ It is off until you turn it on there.
   table](https://github.com/BerriAI/litellm), fetched daily), not what your subscription costs. Models without a known
   price say *Unpriced*; set your own under *All machines → Model prices*, or map one model to another.
 - Only token counts, model names, session ids and times are read into telerouter, never prompts or replies.
-- Limits are read when you open that tab and use none of your quota. Banked Codex reset credits are shown, not spent.
+- Limits are read when you open that tab and use none of your quota. Banked reset credits are shown, not
+  spent; Claude's only if T3 Code runs on that machine too, because Claude Code does not report them.
 - Keys: `C`, `T` and `L` switch between Cost, Tokens and Limits.
 
 The page follows [T3 Code](https://github.com/pingdotgg/t3code)'s usage page ([THIRD_PARTY.md](THIRD_PARTY.md)).

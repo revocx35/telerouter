@@ -478,11 +478,15 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.43.0, 2026-12-23)
+## Status (v0.43.1, 2026-12-23)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.43.1 (2026-12-23, owner: "make claude orange and codex white just like t3 has"): T3 Code's provider colors and order
+(Codex first) on the Usage page; Codex uses the text color in light mode. Claude's banked reset credit, missing before,
+is read from T3 Code's cache (ARCHITECTURE §4.6). `tests/test_usage.py` has 20 tests; 464 tests pass.
 
 0.43.0 (2026-12-23, owner: "add usage tracking ... just like in the t3 code, use the same ui with telerouter's colors"):
 Usage page (ARCHITECTURE §4.6). Not taken over from T3 Code: redeeming Codex reset credits (spends them) and providers

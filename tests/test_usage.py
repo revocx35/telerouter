@@ -245,6 +245,38 @@ def test_codex_limits():
     assert codex_limits({}, {"rateLimits": "x"})["error"]
 
 
+def test_claude_reset_credits_come_from_t3_codes_cache(tmp_path):
+    now = 1798000000.0
+    ok = {"email": "A@b", "at": "2026-12-23T04:20:00.000Z", "count": 1, "ends": "2026-12-25T07:59:00.000Z"}
+    assert usage.t3_credits(ok, "a@B", now) == {"credits": 1, "credits_expire": 1798185540000}
+    assert usage.t3_credits(ok | {"ends": None}, "a@b", now) == {"credits": 1, "credits_expire": None}
+    for bad in ({"email": "x@y"}, {"email": None}, {"count": 0}, {"count": True}, {"count": "1"}, {"at": None},
+                {"at": "2026-12-20T00:00:00Z"}, {"ends": "2026-12-23T00:00:00Z"}):
+        assert usage.t3_credits(ok | bad, "a@b", now) == {}
+    assert usage.t3_credits(ok, "", now) == usage.t3_credits([], "a@b", now) == {}
+
+    def run():
+        out = subprocess.run([sys.executable, "-I", "-c", usage.T3_CREDITS], capture_output=True, text=True,
+                             env={"T3CODE_HOME": str(tmp_path)})
+        return json.loads(out.stdout)
+    assert run() == {}                                                     # T3 Code is not installed
+    (tmp_path / "caches").mkdir()
+    cache = tmp_path / "caches/claudeAgent.json"
+    cache.write_text(json.dumps({"auth": {"email": "a@b", "workspaceId": "w"}, "usageLimits": {
+        "checkedAt": "t", "resetCredits": {"availableCount": 1, "nextExpiresAt": "e", "nextCreditId": "id"}}}))
+    assert run() == {"email": "a@b", "at": "t", "count": 1, "ends": "e"}
+    for junk in ("[]", "{", '{"auth": 1, "usageLimits": {"resetCredits": []}}'):
+        cache.write_text(junk)
+        assert run() == {}
+
+
+async def test_limits_stand_when_the_credits_cannot_be_read():
+    class Broken:
+        async def run(self, cmd, check):
+            raise OSError("gone")
+    assert await usage.Usage._claude_credits(Broken(), "a@b") == {}
+
+
 # -- hosts and the scan task ----------------------------------------------------------------------------------
 class Conn:
     def __init__(self, *answers):

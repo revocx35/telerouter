@@ -692,7 +692,7 @@ API (session + CSRF): `GET /api/memory`, `GET /api/memory/folder?path=`, `POST|P
 ### 4.6 Usage (`usage.py`, 0.43)
 
 Token history and subscription limits of Claude Code and Codex, off until `config.usage.enabled`. Page:
-`web/static/usage.js`, a port of T3 Code's Usage page in telerouter's colors (THIRD_PARTY.md).
+`web/static/usage.js`, a port of T3 Code's Usage page in telerouter's colors, with T3 Code's for the providers (THIRD_PARTY.md).
 
 * **Sources**: enabled machines grouped by `user@host:port`, so agents and machines on one account are read once.
 * **Scan** (every 15 min, on opening the page if older than 30 s, or the refresh button): `usage_scan.py` gets
@@ -707,7 +707,10 @@ Token history and subscription limits of Claude Code and Codex, off until `confi
   against T3 Code on 24,000 real records: same tokens and cost for every model.
 * **Limits**, only when someone opens the tab (5 min cache): `claude -p` with a `get_usage` control request (no hooks,
   settings, tools, MCP servers or saved session) and `codex app-server` with `account/rateLimits/read`. Neither runs a
-  model. One account signed in on several machines is shown once; several accounts of a tool are pooled.
+  model. Claude Code's answer has no banked reset credits (`cedar_ember` is null, and Anthropic's endpoint refuses other
+  clients with `ineligible_reason: surface`; do not imitate Claude Code's user agent to get them). Where T3 Code runs on
+  the machine, the count and expiry come from its cache `~/.t3/caches/claudeAgent.json`, only for the same account
+  email, at most 24 h old and not expired. One account signed in on several machines is shown once; several accounts of a tool are pooled.
 * **API** (admin session + CSRF): `GET /api/usage?days=1|7|30|90&tz=`, `POST /api/usage/refresh`,
   `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/prices`.
 

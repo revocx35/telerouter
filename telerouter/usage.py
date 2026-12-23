@@ -293,6 +293,36 @@ def codex_limits(account: dict, limits: dict) -> dict:
     return out if out["windows"] else out | {"error": "No limits reported."}
 
 
+# Claude Code's answer leaves out banked reset credits, and Anthropic gives them only to its own clients. T3 Code keeps
+# the last count it saw in its cache; where it is installed, these few fields of that file are read (no sign-in token).
+T3_CREDITS = """
+import json, os
+base = os.environ.get("T3CODE_HOME") or os.path.expanduser("~/.t3")
+try:
+    with open(os.path.join(base, "caches", "claudeAgent.json"), encoding="utf-8") as f:
+        o = json.loads(f.read(8 << 20))
+    u = o["usageLimits"]
+    c = u["resetCredits"]
+    print(json.dumps({"email": o["auth"]["email"], "at": u["checkedAt"], "count": c["availableCount"],
+                      "ends": c.get("nextExpiresAt")}))
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    print("{}")
+"""
+T3_CREDITS_AGE = 24 * 3600
+
+
+def t3_credits(o, email: str, now: float) -> dict:
+    """The credit fields for this account, or {} when T3 Code's copy is another account's, old or expired."""
+    if not isinstance(o, dict) or type(o.get("count")) is not int or o["count"] < 1:
+        return {}
+    at, ends = _iso_ms(o.get("at")), _iso_ms(o.get("ends"))
+    if not email or _text(o.get("email")).lower() != email.lower() or at is None:
+        return {}
+    if abs(now * 1000 - at) > T3_CREDITS_AGE * 1000 or (ends is not None and ends <= now * 1000):
+        return {}
+    return {"credits": min(o["count"], 99), "credits_expire": ends}
+
+
 # no hooks, plugins, MCP servers, tools or saved session: only the CLI's own account request
 CLAUDE_PROBE = ("env ENABLE_CLAUDEAI_MCP_SERVERS=false claude -p --output-format stream-json --input-format stream-json "
                 "--verbose --no-session-persistence --strict-mcp-config --setting-sources '' --tools ''")
@@ -499,7 +529,17 @@ class Usage:
         if got is None:
             return None
         init, usage = (got[k]["response"].get("response") or {} for k in ("init", "usage"))
-        return claude_limits(init, usage)
+        a = claude_limits(init, usage)
+        return a if a["error"] else a | await self._claude_credits(conn, a["email"])
+
+    @staticmethod
+    async def _claude_credits(conn, email: str) -> dict:
+        try:
+            res = await asyncio.wait_for(conn.run(f"{_paths()}; exec python3 -I -c {q(T3_CREDITS)}", check=False), 10)
+            return t3_credits(json.loads(str(res.stdout or "") or "{}"), email, time.time())
+        except (OSError, ValueError, asyncssh.Error, asyncio.TimeoutError) as e:
+            log.debug("no reset credits from T3 Code: %s", e)                # an extra: the limits stand without it
+            return {}
 
     async def _codex(self, conn) -> dict | None:
         got = await self._talk(

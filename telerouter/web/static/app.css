@@ -297,9 +297,9 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .tabs { margin-bottom:20px; gap:8px }
 .tabs button:not(.on) { background:var(--panel) }
 
-/* Usage (0.43): Claude Code and Codex. Layout after T3 Code's Usage page, in telerouter's colors. */
-:root { --u-claude: #00866f; --u-codex: #c77700; }
-@media (prefers-color-scheme: dark) { :root { --u-claude: #1fae95; --u-codex: #c98a1b; } }
+/* Usage (0.43): Claude Code and Codex. Layout and provider colors after T3 Code's Usage page, the rest in telerouter's. */
+:root { --u-claude: #d97757; --u-codex: var(--text); }  /* as in T3 Code: orange, and white on dark */
+@media (prefers-color-scheme: dark) { :root { --u-codex: #fff; } }
 .usage { padding: 0; container: usage / inline-size; }
 .usage-ui h1, .usage-ui h2, .usage-ui h3, .usage-ui p, .usage-ui dl, .usage-ui dd { margin: 0; }
 .usage-ui h2, .usage-ui h3 { font-size: 14px; font-weight: 550; letter-spacing: 0; text-transform: none; color: var(--text); }
