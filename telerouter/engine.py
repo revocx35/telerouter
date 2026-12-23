@@ -87,6 +87,8 @@ class Engine:
         self.messaging = Messaging(self)
         from .memory import SharedMemory
         self.memory = SharedMemory(store.dir / "memory.db")
+        from .usage import Usage
+        self.usage = Usage(self)
         from .apisessions import ApiSessions
         self.api_sessions = ApiSessions(self, store.dir / "api_sessions.json")
 
@@ -123,6 +125,7 @@ class Engine:
         self._spawn(screens.calendar_loop(self))
         self.scheduler.resume()
         self._spawn(self.scheduler.loop())
+        self._spawn(self.usage.loop())
 
     async def stop(self) -> None:
         for t in list(self._tasks):

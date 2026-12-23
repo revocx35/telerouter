@@ -56,6 +56,9 @@ telerouter/
   scheduler.py         scheduled tasks: due runs, the three targets, the context reminder; /data/tasks.json
   screens.py           smart display screens: the `display` message (layout, VNC credentials, task summaries)
   apisessions.py       Sessions API (/v1): apps start agent sessions with a task; /data/api_sessions.json
+  usage.py             Usage page: scans hosts over SSH, SQLite /data/usage.db, windows + sums, subscription limits
+  usage_scan.py        the scanner that runs ON the host (stdlib only, sent with `python3 -I -c`), prints token counts
+  usage_prices.py      LiteLLM price table (/data/usage-prices.json), own prices, cost of a request
   cron.py              next run of a schedule (daily times, interval, once, 5-field cron)
   mcp.py               MCP server (Streamable HTTP, JSON responses, tools only)
   gateway.py           MCP gateway: client of external MCP servers, re-serves their tools on /mcp as <name>__<tool>
@@ -686,6 +689,28 @@ API (session + CSRF): `GET /api/memory`, `GET /api/memory/folder?path=`, `POST|P
 `POST /api/memory/notes`, `GET .../revisions/<v>`, `POST .../restore`, `GET /api/memory/trash`,
 `GET /api/memory/search`, `GET|POST /api/memory/messages`.
 
+### 4.6 Usage (`usage.py`, 0.43)
+
+Token history and subscription limits of Claude Code and Codex, off until `config.usage.enabled`. Page:
+`web/static/usage.js`, a port of T3 Code's Usage page in telerouter's colors (THIRD_PARTY.md).
+
+* **Sources**: enabled machines grouped by `user@host:port`, so agents and machines on one account are read once.
+* **Scan** (every 15 min, on opening the page if older than 30 s, or the refresh button): `usage_scan.py` gets
+  `{path: [size, mtime, offset]}` on stdin and prints one JSON line per changed file. Claude Code files are read from
+  the last whole line; Codex rollouts are read whole, because their cumulative counters need the state (repeats,
+  rewinds after a resume, forks that copy the parent's history). A run stops after 40,000 records or 60 s and says
+  `more`; the server asks again with the new offsets.
+* **Storage**: one row per model request, primary key `(provider, message id)`. Copies in resumed sessions and the
+  several lines Claude Code writes per message merge with `max()`. Rows are kept 92 days, longer than the session files.
+* **Cost** is worked out when the page asks, so a new price applies to the past too. Rules (`price()`): cache reads,
+  5-minute and 1-hour cache writes, Fast mode, long-context tiers; owner prices and model mappings win. Checked
+  against T3 Code on 24,000 real records: same tokens and cost for every model.
+* **Limits**, only when someone opens the tab (5 min cache): `claude -p` with a `get_usage` control request (no hooks,
+  settings, tools, MCP servers or saved session) and `codex app-server` with `account/rateLimits/read`. Neither runs a
+  model. One account signed in on several machines is shown once; several accounts of a tool are pooled.
+* **API** (admin session + CSRF): `GET /api/usage?days=1|7|30|90&tz=`, `POST /api/usage/refresh`,
+  `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/prices`.
+
 ## 5. Calls
 
 `router/calls.py`. Every call is a `CallSession` with one SIP leg (`router/sipaudio.py`: G.711 <-> 16 kHz,
@@ -1043,6 +1068,7 @@ integration tokens, SSH key).
 | Stolen/leaked tokens | random 256-bit tokens, only SHA-256 stored, sent in headers, revocable (speaker removal, MCP token revoke, integration token rotation); agent MCP token rotates on every session start; secrets write-only in the API |
 | Smart display home screen (0.23) | RTSP cameras (0.24): the password is a write-only secret like VNC's (kept only while the camera's host:port and user stay the same), never in ffmpeg's command line (0600 ffconcat file, deleted once streaming) and never in logs or error texts (ffmpeg's stderr is redacted and mapped to fixed messages); RTSP itself is usually unencrypted on the LAN. Layouts are admin-only (`/api/screens`, session + CSRF); a VNC password is a write-only secret (`SECRET_FIELDS`), kept when the section's server stays the same, sent only to that device over its authenticated TLS WebSocket and never to the page. Website sections: http(s) URLs only (validated on server and client), sandboxed iframes (`allow-scripts allow-same-origin allow-forms`, no referrer), CSP `frame-src` limited to their origins. VNC (RFB) itself is unencrypted with a DES challenge: the picture crosses the LAN in the clear, so use it on a trusted network with a view-only password; the viewer never sends input, asks for a shared session, caps sizes (8192 px, 64 MiB per update, zlib output bounded per rectangle) and backs off 5 min after a wrong password |
 | Someone reads the smart display's transcripts | the client's display listener binds to loopback only (non-loopback addresses are refused), checks that Host names that loopback address (DNS rebinding), serves GET/HEAD of three fixed assets + one event stream, caps the request head (8 KiB, 5 s) and connections (8, 4 streams); strict CSP, no inline script/style, DOM via `textContent`. Whoever can see the screen sees the conversation: that is the feature |
+| Usage tracking (0.43) reads session files that hold private conversations | off by default; the scanner prints only counts, model names, ids and times (tested), nothing is written on the host; output is treated as untrusted (types, lengths and ranges checked, shown with `textContent`). `/data/usage.db` is 0600. The only outbound request is a GET of a fixed GitHub URL without any data about this installation (TLS verified, no redirects, 32 MB cap); a tampered table could only show wrong costs. Account emails stay hidden in the page until clicked and are never logged |
 | Rogue speaker client | needs an enrollment code (single use, 15 min, throttled); WebSocket frames size/rate capped; max clients |
 | Eavesdropping on Cast speaker audio | Cast receivers fetch media only over plain HTTP (no publicly trusted certificate on a LAN): what a Cast output plays (answers, announcements; never live calls or microphone audio) crosses the LAN unencrypted. Single-use 128-bit URLs, served only to that device's address, withdrawn after playback / 60 s; the listener runs only once a Cast output is used. The Cast control channel is TLS but unauthenticated (device certificates are self-signed and rotate; Cast device auth is not implemented), so a LAN attacker who impersonates the device can get those URLs too. Don't use Cast outputs for private answers on an untrusted network |
 | Rogue Cast device address | admin-only; telerouter only sends control messages and serves the offered WAV to it; mDNS updates the address only for the stored device id |

@@ -209,7 +209,7 @@ function ssoForm(d) {
 
 // ---------------------------------------------------------------------------------------------- shell
 const NAV_GROUPS = [
-  ["Workspace", [["dashboard", "Overview"], ["messages", "Messages"], ["tasks", "Scheduled tasks"], ["history", "History"]]],
+  ["Workspace", [["dashboard", "Overview"], ["messages", "Messages"], ["tasks", "Scheduled tasks"], ["usage", "Usage"], ["history", "History"]]],
   ["Voice & devices", [["speakers", "Speakers"], ["screens", "Screens"], ["connections", "Connections"], ["voice", "Voice & calls"]]],
   ["Automation", [["agents", "Agents & machines"], ["tmux", "tmux sessions"], ["memory", "Shared memory"]]],
   ["System", [["integrations", "Integrations"], ["mcp", "MCP access"], ["logs", "Logs"]]],
@@ -220,6 +220,7 @@ const ICONS = {
   messages: "M21 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4zM8 9h8m-8 4h5",
   tasks: "M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-11 5 2 2 4-4",
   history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2",
+  usage: "M4 20V11m5.3 9V4m5.4 16v-7M20 20V8",
   speakers: "M5 2h14v20H5zM12 11a4 4 0 1 0 .01 0M12 6v1",
   screens: "M2 4h20v13H2zM12 17v4m-5 0h10",
   connections: "M8 8a3 3 0 1 0 .01-6A3 3 0 0 0 8 8m-6 12v-2a6 6 0 0 1 12 0v2m1-17a3 3 0 0 1 0 6m2 4q5 1 5 7",
@@ -283,7 +284,7 @@ function route() {
   if (S.dirty && S.dirty() && !confirm("Leave without saving your changes?")) { history.back(); return; }
   S.dirty = null;
   const fn = { dashboard, speakers, screens: screensPage, agents, tmux: tmuxPage, messages: main => messagesPage(main), memory: memoryPage, tasks: tasksPage, connections: connectionsPage, integrations, voice, mcp,
-    history: historyPage, logs, account }[id] || dashboard;
+    usage: usagePage, history: historyPage, logs, account }[id] || dashboard;
   const main = el("main", { id: "main" });
   $("#main").replaceWith(main);
   document.title = (p?.[1] || "Overview") + " · telerouter";

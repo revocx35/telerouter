@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -42,12 +42,13 @@ from ..logbuffer import LogBuffer
 from ..memory import MemError, Who
 from ..models import (SECRET_FIELDS, TelegramBot, Admin, Agent, CallSettings, CastDevice, Client, Contact, Enrollment, ExternalMcpServer,
                       GmailSettings, Integration, Machine, McpToken, Pbx, QuietHours, ScheduledTask, SecuritySettings, Speaker, SsoSettings,
-                      VoiceSettings, FONTS, Screen)
+                      UsagePrices, VoiceSettings, FONTS, Screen)
 from ..router.calls import CallError
 from ..router.integrations import IntegrationError, fetch_ca, fetch_certificate
 from ..settings import Settings
 from ..store import Store, write_private
 from ..tls import TlsFiles
+from ..usage import UsageError
 from ..voice import cast as castmod
 from ..voice.client_conn import ClientConn
 from ..voice.speaker import VirtualSpeaker
@@ -64,6 +65,14 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 
 
 # -- request bodies ---------------------------------------------------------------------------------------
+class UsageRefresh(BaseModel):
+    automatic: bool = False
+
+
+class UsageEnabled(BaseModel):
+    enabled: bool
+
+
 class AdminUsername(BaseModel):
     username: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
 
@@ -2425,6 +2434,39 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             store.save()
             await engine.detach_client(conn)
             log.info("speaker '%s' disconnected", client.name)
+
+    # -- usage of Claude Code and Codex (usage.py) --------------------------------------------------------------------
+    @app.get("/api/usage")
+    async def usage_summary(days: Literal["1", "7", "30", "90"] = "30", tz: str = Query("UTC", max_length=64)):
+        return await engine.usage.summary(int(days), tz)
+
+    @app.post("/api/usage/refresh")
+    async def usage_refresh(body: UsageRefresh):
+        try:
+            engine.usage.refresh(automatic=body.automatic)
+        except UsageError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"scanning": engine.usage.scanning}
+
+    @app.post("/api/usage/limits")
+    async def usage_limits(body: UsageRefresh):
+        try:
+            return await engine.usage.read_limits(True, automatic=body.automatic)
+        except UsageError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.put("/api/usage/enabled")
+    async def usage_enabled(body: UsageEnabled):
+        cfg.usage.enabled = body.enabled
+        store.save()
+        log.info("usage tracking turned %s", "on" if body.enabled else "off")
+        return {"ok": True}
+
+    @app.put("/api/usage/prices")
+    async def usage_prices(body: UsagePrices):
+        cfg.usage.prices, cfg.usage.aliases = body.prices, body.aliases
+        store.save()
+        return {"ok": True}
 
     # -- static UI ---------------------------------------------------------------------------------------------------
     @app.get("/")

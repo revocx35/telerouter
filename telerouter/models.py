@@ -6,9 +6,9 @@ import os
 import re
 import secrets
 import time
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 
 def new_id() -> str:
@@ -1187,6 +1187,37 @@ class Screen(BaseModel):
         return v
 
 
+class UsagePrice(BaseModel):
+    """The owner's own price of a model, USD per million tokens (None: the input price)."""
+    input: float = Field(ge=0, le=100_000, allow_inf_nan=False)
+    output: float = Field(ge=0, le=100_000, allow_inf_nan=False)
+    cache_read: float | None = Field(default=None, ge=0, le=100_000, allow_inf_nan=False)
+    cache_write: float | None = Field(default=None, ge=0, le=100_000, allow_inf_nan=False)
+
+
+UsageModel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120,
+                                              pattern=r"^[^\x00-\x1f<>]+$")]
+
+
+class UsagePrices(BaseModel):
+    prices: dict[UsageModel, UsagePrice] = Field(default_factory=dict, max_length=200)
+    aliases: dict[UsageModel, UsageModel] = Field(default_factory=dict, max_length=200)   # counted as another model
+
+    @model_validator(mode="after")
+    def _one_step(self):
+        for model, target in self.aliases.items():
+            if target in self.aliases:
+                raise ValueError(f"{model} maps to {target}, which is mapped itself")
+            if model in self.prices:
+                raise ValueError(f"{model} has a price and a mapping; keep one")
+        return self
+
+
+class UsageSettings(UsagePrices):
+    """Usage page (0.43): token history and subscription limits of Claude Code and Codex on the machines."""
+    enabled: bool = False
+
+
 class Config(BaseModel):
     version: int = 1
     admin: Admin | None = None
@@ -1212,5 +1243,6 @@ class Config(BaseModel):
     gmail: GmailSettings = Field(default_factory=GmailSettings)
     classroom: ClassroomSettings = Field(default_factory=ClassroomSettings)   # Google Classroom (0.27)
     screens: list[Screen] = Field(default_factory=list, max_length=50)   # smart displays (0.23)
+    usage: UsageSettings = Field(default_factory=UsageSettings)
     # Contact user of telerouter's direct SIP address (wa2sip rings sip:<this>@telerouter:5080)
     inbound_secret: str = Field(default_factory=lambda: "in-" + secrets.token_urlsafe(18).replace("-", "x").replace("_", "y"))

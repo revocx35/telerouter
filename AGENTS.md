@@ -101,13 +101,18 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - When you change env vars, API or behaviour, update README.md, `.env.example`, `docker-compose.yml`,
   ARCHITECTURE.md and this file.
 - Commits end with the Co-Authored-By trailer; commit as the GitHub noreply identity.
+- `usage_scan.py` runs on other hosts under their Python: standard library only, Python 3.6 syntax, and it must never
+  print anything but counts, ids, model names and times. Its rules and the pricing rules mirror T3 Code's (THIRD_PARTY.md):
+  keep that notice, and compare totals with a real T3 Code after changing them.
+- `usage.js` sets data-driven sizes and colors with `css()` (element.style): the CSP blocks style attributes. Provider
+  colors `--u-claude`/`--u-codex` are checked for color blindness and contrast in both themes; don't change them by eye.
 
 ## Where things live
 
 `telerouter/` server (web/app.py API + UI routes, web/static/ the UI, voice/, agents/, router/ calls, sip/ + media/,
 mcp.py, gateway.py = external MCP servers re-served on /mcp, screens.py = smart display home screens, gmail.py = Gmail accounts + gmail_* tools (gmail_imap.py =
 the app-password IMAP/SMTP backend), classroom.py = Google Classroom accounts + classroom_* tools, browser.py = the built-in Google browser (CDP client; the
-image is in `browser/`), sso.py, scheduler.py, quiet.py, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
+image is in `browser/`), sso.py, scheduler.py, quiet.py, usage.py + usage_scan.py + usage_prices.py = the Usage page (UI in web/static/usage.js), tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
 helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §2. The Android app is a separate repo
 (telerouter-android) that shows this web UI.
 
@@ -473,11 +478,16 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.38.2, 2026-12-20)
+## Status (v0.43.0, 2026-12-23)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.43.0 (2026-12-23, owner: "add usage tracking ... just like in the t3 code, use the same ui with telerouter's colors"):
+Usage page (ARCHITECTURE §4.6). Not taken over from T3 Code: redeeming Codex reset credits (spends them) and providers
+other than Claude Code and Codex. Tests: `tests/test_usage.py` (18: scanner, storage, windows, prices, limits, API
+auth); 462 tests pass. UI checked in Chromium at 1440, 820 and 390 px, light and dark.
 
 0.38.2 (2026-12-20, owner: "a scheduled task got stuck on the 'teach auto mode' prompt"): a Homework run on a
 Claude Code machine never finished in telerouter although Claude ended its turn. Its transcript was 10 MB (page images

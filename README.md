@@ -23,6 +23,8 @@ telerouter, through MCP, to call him on WhatsApp, and the call is connected to t
   included) with the agent running in each, and opens one as a terminal you can read and type into — drawn
   from the pane's text, not a VNC/video stream. Start sessions there (`claude`, `hermes` or a plain shell)
   and close them.
+- **Usage**: what Claude Code and Codex used on your machines (tokens, cost at API prices, by model, day or hour) and
+  what is left of your subscription limits.
 - **MCP server**: your agent, or any other MCP client, gets tools to list contacts, call people, leave
   phone messages (also to a friend, in their language), talk on calls and announce things on speakers.
 - **Connections**: your PBX extensions, WhatsApp contacts, cameras and **tmux sessions** (your own Claude
@@ -347,6 +349,24 @@ the *Agents & machines* page owns (it would be restarted straight away).
 
 Everything goes over the SSH connection telerouter already has to the machine, so nothing is installed
 there and no extra port is opened.
+
+## Usage of Claude Code and Codex
+
+*Usage* shows the last 24 hours, 7, 30 or 90 days as cost or tokens, per tool, model and day (or hour), and under
+*Limits* how much of the session and weekly limits is left, when they reset and whether you are ahead of an even pace.
+It is off until you turn it on there.
+
+- It covers every machine under *Agents & machines*, over the SSH connection telerouter already has (Python 3.6+ on
+  the machine). The history starts with the session files still on the machine (Claude Code deletes its own after 30
+  days by default) and is then kept by telerouter for 92 days.
+- **Cost** is an estimate: what the same tokens would cost at public API prices ([LiteLLM's
+  table](https://github.com/BerriAI/litellm), fetched daily), not what your subscription costs. Models without a known
+  price say *Unpriced*; set your own under *All machines → Model prices*, or map one model to another.
+- Only token counts, model names, session ids and times are read into telerouter, never prompts or replies.
+- Limits are read when you open that tab and use none of your quota. Banked Codex reset credits are shown, not spent.
+- Keys: `C`, `T` and `L` switch between Cost, Tokens and Limits.
+
+The page follows [T3 Code](https://github.com/pingdotgg/t3code)'s usage page ([THIRD_PARTY.md](THIRD_PARTY.md)).
 
 ## Home Assistant (lights, switches, …)
 
