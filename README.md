@@ -564,7 +564,7 @@ curl --cacert ca.pem -H "$H" https://<host>:8443/v1/sessions/s_0123456789ab     
 
 | Endpoint | |
 |---|---|
-| `GET /v1/machines` | enabled, opted-in machines with agent_kind, supports_mcp_servers, models and default_model |
+| `GET /v1/machines` | enabled, opted-in machines with agent_kind, supports_mcp_servers, codex_workspace_write, models and default_model |
 | `POST /v1/sessions` | `{machine?, name?, folder?, prompt?, timeout?, model?, mcp_servers?}` → 202 with the session (`starting`); `model` overrides the machine's new-session model (Hermes uses `provider:model`) |
 | `GET /v1/sessions[/{id}]` | this token's sessions: `state` (`starting`, `working`, `idle`, `lost`, `failed`, `closing`, `closed`), `reply` (last answer), `turns`, `error` |
 | `GET /v1/sessions/{id}/screen?history=N` | last native reply or plain terminal text |
@@ -577,6 +577,14 @@ For Hermes use e.g. `deepseek:deepseek-flash`. Claude Code, Codex and Hermes acc
 `mcp_servers` per session. Codex and Hermes require Python 3 on the SSH host and use native sessions
 for these jobs. Job tools run unattended. Use a trusted machine and a separate, limited token per job.
 The CLI's other configured tools and host account permissions can still apply.
+
+For unattended Codex file transfers, set **Codex app job folder** on the opted-in machine to a
+dedicated parent such as `~/kopyo-jobs`. Use a unique direct child for each job, e.g.
+`folder: "~/kopyo-jobs/job-1"`, or omit the folder to use the session name. The machine advertises
+`codex_workspace_write: true`. New API jobs get network access and can run commands without prompts
+with writes limited to their job folder. Blank keeps the read-only default. No other Codex session
+changes. The sandbox still allows reading files as the SSH user. Hermes has no equivalent folder
+restriction and can run commands with the SSH user's permissions. Use dedicated accounts.
 
 An app controls only its own sessions, up to ten active at once. Close each with DELETE before revoking
 the app token. Retry DELETE after a connection or cleanup failure. A restart marks interrupted turns

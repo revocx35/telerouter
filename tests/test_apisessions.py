@@ -479,3 +479,19 @@ def test_failed_cleanup_can_retry_after_restart(env):
     rt.state = "ready"
     assert c.post(path + "/messages", headers=auth(key), json={"text": "again"}).status_code == 409
     assert c.delete(path, headers=auth(key)).json()["state"] == "closed"
+
+
+def test_codex_workspace_is_admin_only(env):
+    c, eng, rt, token, admin = env
+    key, _ = token(["sessions"], "app")
+    rt.machine.agent_kind = "codex"
+    headers = auth(key)
+    assert not c.get("/v1/machines", headers=headers).json()["machines"][0]["codex_workspace_write"]
+    assert c.post("/v1/sessions", json={"api_codex_root": "~/jobs"}, headers=headers).status_code == 202
+    assert wait_for(lambda: rt.started)
+    assert rt.started[0][1].startswith("~/telerouter-api/")
+    rt.machine.api_codex_root = "~/jobs"
+    assert c.get("/v1/machines", headers=headers).json()["machines"][0]["codex_workspace_write"]
+    assert c.post("/v1/sessions", json={"name": "a"}, headers=headers).status_code == 202
+    assert wait_for(lambda: len(rt.started) == 2)
+    assert rt.started[1][1] == "~/jobs/a"

@@ -624,11 +624,19 @@ jobs with servers use native sessions. The SSH host runs `python3 -I session_mcp
 over stdio. The adapter reads servers.json, verifies HTTPS using just the supplied CA or system trust,
 and forwards MCP POSTs without redirects. It accepts JSON and SSE replies. A separate initialize check
 precedes startup. The registry holds names and paths only for this configuration. Codex thread start/resume
-uses required servers with tool approval enabled, read-only sandbox and untrusted command policy. Hermes
+uses required servers with tool approval enabled, read-only sandbox and untrusted command policy by default. Hermes
 ACP new/load gets the servers, then set_model takes `provider:model`. Native API turns have no device
 approval handler. Existing CLI permissions and tools remain relevant. These sessions share an OS user.
 
-`GET /v1/machines` adds `supports_mcp_servers`, `models` (up to 24 suggestions) and `default_model`
+For a Codex machine with `api_codex_root` set by an admin, a new API session must use a direct child
+of that physical directory. The registry records this choice. On every turn MachineRuntime checks the
+current machine and parent, and the launch command checks the physical path. Before sending a prompt
+Session.codex verifies the returned cwd, workspaceWrite policy, no extra writable roots, both temp
+directory exclusions, network access and approvalPolicy never. Mismatch fails closed. Clearing the
+setting blocks further writable turns. Existing read-only sessions stay read-only. Hermes transfers use
+its normal command policy. ACP approval requests still receive no grant from an unattended job.
+
+`GET /v1/machines` adds `codex_workspace_write`, `supports_mcp_servers`, `models` (up to 24 suggestions) and `default_model`
 (empty means CLI default unknown). Claude uses its static list, Codex and Hermes read local caches
 with a ten minute TTL. Discovery does not query model providers. Use `machine` ID and optional `model`.
 Tasks and follow-ups run through MachineRuntime.ask, timeout up to 24 hours. Native screen is the last

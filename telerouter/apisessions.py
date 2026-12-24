@@ -163,7 +163,8 @@ class ApiSessions:
                     models, default = await asyncio.wait_for(rt.api_models(), 2)
                 except Exception:
                     pass  # optional suggestions must never block discovery
-            out.append({"supports_mcp_servers": True, "models": models[:24], "default_model": default,
+            out.append({"codex_workspace_write": m.agent_kind == "codex" and bool(m.api_codex_root),
+                        "supports_mcp_servers": True, "models": models[:24], "default_model": default,
                         "id": m.id, "name": m.name, "agent_kind": m.agent_kind,
                         "state": rt.state if rt else "stopped", "reply_timeout": m.reply_timeout})
         return out
@@ -224,7 +225,8 @@ class ApiSessions:
         if any(r.get("machine_id") == m.id and r.get("name") == name and r.get("state") in ACTIVE
                for r in self.records.values()):
             raise ApiError(409, f"a session called {name} is already open on {m.name}")
-        folder = " ".join(body.folder.split()) or f"~/telerouter-api/{name}"
+        root = m.api_codex_root if m.agent_kind == "codex" else ""
+        folder = " ".join(body.folder.split()) or f"{root or '~/telerouter-api'}/{name}"
         sid = "s_" + secrets.token_hex(6)
         native = getattr(m, "native", False) or m.agent_kind == "codex" or (m.agent_kind == "hermes" and bool(names))
         r = {"target": f"api-{sid}" if native else name, "native": native, "id": sid, "token_id": tok.id, "app": tok.name, "machine_id": m.id, "machine": m.name, "name": name,

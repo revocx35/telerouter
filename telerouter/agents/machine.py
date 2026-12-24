@@ -500,12 +500,24 @@ class MachineRuntime:
             path = ssh.remote_path(self.home, workdir)
             if not path.startswith("/"):
                 path = self.home + "/" + path
-            if await self._sh("mkdir -p -- " + ssh.q(path) + " && printf ok") != "ok":
+            writable = by_api and m.agent_kind == "codex" and bool(m.api_codex_root)
+            if writable:
+                root = ssh.remote_path(self.home, m.api_codex_root)
+                if os.path.dirname(path) != root or not NEW_NAME_RE.fullmatch(os.path.basename(path)):
+                    raise AgentError("Codex API jobs need a direct subfolder of the configured job folder")
+                # Refuse symlink aliases and recheck the physical directory at process launch.
+                prepare = (f"mkdir -p -- {ssh.q(root)} && cd -- {ssh.q(root)} && "
+                           f'[ "$(pwd -P)" = {ssh.q(root)} ] && mkdir -p -- {ssh.q(path)} && '
+                           f"cd -- {ssh.q(path)} && pwd -P")
+                if await self._sh(prepare) != path + "\n":
+                    raise AgentError("use a physical Codex job folder")
+            elif await self._sh("mkdir -p -- " + ssh.q(path) + " && printf ok") != "ok":
                 raise AgentError("could not prepare the session folder")
             if name in self.managed:
                 raise AgentError("session already exists")
             self.managed[name] = {"kind": m.agent_kind, "path": path, "api": by_api,
                                   "files": files_dir, "sid": resume, "model": model,
+                                  "api_workspace": writable,
                                   "job_servers": list(job_servers) if m.agent_kind != "claude" else []}
             self._save_sessions()
             if not by_api:
@@ -765,7 +777,15 @@ class MachineRuntime:
                 def remember(sid):
                     record["sid"] = sid
                     self._save_sessions()
+                workspace = record.get("api") and record["kind"] == "codex" and record.get("api_workspace")
+                if workspace:
+                    m = self.machine
+                    path = record["path"]
+                    if (not m.enabled or not m.allow_api_sessions or m.agent_kind != "codex" or not m.api_codex_root
+                            or os.path.dirname(path) != ssh.remote_path(self.home, m.api_codex_root)):
+                        raise AgentError("Codex API workspace changed or is unavailable")
                 turn = Session(record["kind"], record["path"], remember, sid=record["sid"],
+                               api_workspace=bool(workspace),
                                job_servers=record.get("job_servers", ()), files=record["files"], model=record["model"] or (
                                    self.machine.new_session_model if record["kind"] != "hermes" else ""),
                                permissions=self.machine.new_session_permission_mode,

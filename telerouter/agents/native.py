@@ -12,7 +12,7 @@ from .runtime import AgentError, _paths
 
 class Session:
     def __init__(self, kind, cwd, remember, *, sid="", model="", effort="", permissions="default",
-                 files="", instructions="", servers=None, events=None, label="", job_servers=()):
+                 files="", instructions="", servers=None, events=None, label="", job_servers=(), api_workspace=False):
         self.kind, self.cwd, self.remember = kind, cwd, remember
         self.sid, self.model, self.effort = sid, model, effort
         self.permissions, self.files = permissions, files
@@ -28,11 +28,14 @@ class Session:
         self.live = False
         self.summarizing = False
         self.job_servers = job_servers
+        self.api_workspace = api_workspace
 
     def command(self):
         args = {"codex": ["codex", "app-server"], "hermes": ["hermes", "acp"],
                 "claude": ["claude", "-p", "--output-format", "stream-json", "--verbose"]}[self.kind]
         prefix = f"{_paths()}; cd {shlex.quote(self.cwd)} || exit 1; "
+        if self.kind == "codex" and self.api_workspace:
+            prefix += f'[ "$(pwd -P)" = {shlex.quote(self.cwd)} ] || exit 1; '
         if self.kind == "codex" and self.files and not self.job_servers:
             prefix += f'D={shlex.quote(self.files)}; export TR_MCP_TOKEN="$(cat "$D/mcp-token")"; '
             for i, server in enumerate(list(self.servers.values())[1:]):
@@ -252,9 +255,21 @@ class Session:
                 for name in self.job_servers}}
         elif self.servers:
             opts["config"] = {"mcp_servers": self.servers}
+        if self.api_workspace:
+            opts.update(approvalPolicy="never", sandbox="workspace-write")
+            opts.setdefault("config", {})["sandbox_workspace_write"] = {
+                "writable_roots": [], "network_access": True,
+                "exclude_slash_tmp": True, "exclude_tmpdir_env_var": True}
         if self.sid:
             opts["threadId"] = self.sid
         result = await self.rpc("thread/resume" if self.sid else "thread/start", **opts)
+        if self.api_workspace:
+            policy = result.get("sandbox") or {}
+            if (result.get("cwd") != self.cwd or result.get("approvalPolicy") != "never"
+                    or policy.get("type") != "workspaceWrite"
+                    or policy.get("writableRoots") != [] or not policy.get("networkAccess")
+                    or not policy.get("excludeSlashTmp") or not policy.get("excludeTmpdirEnvVar")):
+                raise AgentError("Codex did not confirm the requested workspace sandbox")
         self.save(result["thread"]["id"])
         turn = await self.rpc("turn/start", threadId=self.sid, input=[{"type": "text", "text": prompt}],
                               **({"effort": self.effort} if self.effort else {}))

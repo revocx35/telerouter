@@ -285,3 +285,74 @@ async def test_native_job_restart_keeps_tools(tmp_path, kind):
     with pytest.raises(AgentError, match="MCP connection failed"):
         await rt.new_session("other", by_api=True, files_dir="/bad", job_servers=["adm"])
     assert "other" not in rt.managed
+
+
+@pytest.mark.parametrize("sid", ["", "job"])
+async def test_codex_job_workspace_confirmed_before_turn(sid):
+    policy = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": True,
+              "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
+    conn, proc = connection(result(1), result(2, thread={"id": "job"}, cwd="/jobs/a",
+                                             approvalPolicy="never", sandbox=policy),
+                            result(3, turn={"id": "t"}),
+                            {"method": "turn/completed", "params": {
+                                "threadId": "job", "turn": {"id": "t", "status": "completed"}}})
+    s = Session("codex", "/jobs/a", Mock(), sid=sid, api_workspace=True,
+                job_servers=["adm"], files="/private")
+    await s.ask(conn, "transfer", 2)
+    msg = json.loads(proc.stdin.write.call_args_list[2].args[0])
+    assert msg["method"] == ("thread/resume" if sid else "thread/start")
+    opts = msg["params"]
+    assert opts["approvalPolicy"] == "never" and opts["sandbox"] == "workspace-write"
+    assert opts["config"]["sandbox_workspace_write"] == {
+        "network_access": True, "writable_roots": [], "exclude_slash_tmp": True, "exclude_tmpdir_env_var": True}
+    assert "adm" in opts["config"]["mcp_servers"]
+    assert "pwd -P" in s.command()
+
+
+@pytest.mark.parametrize("change", [{"type": "dangerFullAccess"}, {"writableRoots": ["/elsewhere"]},
+                                    {"excludeSlashTmp": False}, {"networkAccess": False}])
+async def test_unconfirmed_job_sandbox_never_receives_prompt(change):
+    policy = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": True,
+              "excludeTmpdirEnvVar": True, "excludeSlashTmp": True, **change}
+    conn, proc = connection(result(1), result(2, thread={"id": "job"}, cwd="/jobs/a",
+                                             approvalPolicy="never", sandbox=policy))
+    with pytest.raises(AgentError, match="sandbox"):
+        await Session("codex", "/jobs/a", Mock(), api_workspace=True).ask(conn, "transfer", 2)
+    assert "transfer" not in str(proc.stdin.write.call_args_list)
+
+
+@pytest.mark.parametrize("by_api,root", [(False, "~/jobs"), (True, "")])
+async def test_codex_other_sessions_stay_read_only(tmp_path, by_api, root):
+    engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path), merge_tmux_sessions=Mock())
+    m = Machine(name="test", host="test", username="user", agent_kind="codex", list_tmux=False,
+                allow_api_sessions=True, api_codex_root=root)
+    rt = MachineRuntime(engine, m)
+    rt.home, rt.state = "/home/test", "ready"
+    rt._sh = AsyncMock(return_value="ok")
+    await rt.new_session("example", "~/jobs/a", by_api=by_api, by_admin=not by_api)
+    rt.conn, proc = connection(result(1), {"id": 2, "error": {}})
+    with pytest.raises(AgentError, match="rejected"):
+        await rt.ask("example", "text", "")
+    opts = json.loads(proc.stdin.write.call_args_list[2].args[0])["params"]
+    assert opts["sandbox"] == "read-only" and opts["approvalPolicy"] == "untrusted"
+
+
+async def test_codex_api_root_and_revoke(tmp_path):
+    engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path), merge_tmux_sessions=Mock())
+    m = Machine(name="test", host="test", username="user", agent_kind="codex", list_tmux=False,
+                allow_api_sessions=True, api_codex_root="~/jobs")
+    rt = MachineRuntime(engine, m)
+    rt.home, rt.state = "/home/test", "ready"
+    rt._sh = AsyncMock(return_value="/elsewhere\n")
+    for folder in ("/", "~", "~/jobs", "~/other/a", "~/jobs/a/b"):
+        with pytest.raises(AgentError, match="direct subfolder"):
+            await rt.new_session("job", folder, by_api=True)
+    rt._sh.assert_not_called()
+    with pytest.raises(AgentError, match="physical"):
+        await rt.new_session("job", "~/jobs/a", by_api=True)
+    rt._sh.return_value = "/home/test/jobs/a\n"
+    await rt.new_session("job", "~/jobs/a", by_api=True)
+    assert rt.managed["job"]["api_workspace"]
+    rt.machine.api_codex_root = ""
+    with pytest.raises(AgentError, match="unavailable"):
+        await rt.ask("job", "text", "")

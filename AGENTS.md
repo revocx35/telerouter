@@ -487,11 +487,19 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Never put secrets in the registry or change global provider settings. Keep TLS trust per server and retry
   DELETE when remote cleanup fails. Exercise both `tests/test_apisessions.py` and `tests/test_native.py`.
 
-## Status (v0.46.0, 2026-12-24)
+- Keep Codex workspace-write limited to new Sessions API jobs with an admin-set `api_codex_root`.
+  Check the physical path and effective sandbox on both start and resume. Do not change voice, task or
+  ordinary Codex permissions. Hermes' SSH account is its filesystem boundary.
+
+## Status (v0.46.1, 2026-12-24)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.46.1 (2026-12-24) Optional Codex app job folder for unattended transfers. 500 tests pass.
+Real Sessions API over SSH with a private CA, MCP, a 5 MiB download and curl PUT on Claude Code,
+Codex and Hermes. All checksums matched. Codex denied a write in the parent folder.
 
 0.46.0 (2026-12-24) Sessions API model discovery and per-job MCP on Codex and Hermes (ARCHITECTURE §4.3.1).
 490 tests pass. Real Claude Code, Codex and Hermes each called a private-CA HTTPS probe on two turns.

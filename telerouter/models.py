@@ -336,6 +336,16 @@ class Machine(BaseModel):
     new_session_permission_mode: Literal["default", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"] = "auto"
     # apps with an MCP token that has the "sessions" scope may start agent sessions here (Sessions API, /v1)
     allow_api_sessions: bool = False
+    api_codex_root: str = ""  # empty = read-only, otherwise one writable child per app job
+
+    @field_validator("api_codex_root")
+    @classmethod
+    def _api_root(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if value and (not re.fullmatch(r"~?/[A-Za-z0-9_./ -]{1,170}", value)
+                      or any(part in ("", ".", "..") for part in value.split("/")[1:])):
+            raise ValueError("Use a dedicated path such as ~/jobs, or leave blank for read-only")
+        return value
 
     @field_validator("new_session_model")
     @classmethod
