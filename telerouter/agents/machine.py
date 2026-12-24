@@ -55,6 +55,29 @@ MODELS_TTL = 600
 MODELS_MAX = 3000
 _PROVIDER_RE = re.compile(r"^([A-Za-z0-9_-]{1,40}):(.+)$")
 
+# Read only the top-level model and visible slugs. Never send CLI configuration over SSH.
+CODEX_MODELS = r'''import json, os, re
+h = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+try:
+    with open(os.path.join(h, "models_cache.json")) as f:
+        models = [m["slug"] for m in json.load(f)["models"] if m.get("visibility") == "list"]
+except (OSError, ValueError, KeyError):
+    models = []
+default = ""
+try:
+    with open(os.path.join(h, "config.toml")) as f:
+        for line in f:
+            if line.lstrip().startswith("["):
+                break
+            m = re.match(r'^\s*model\s*=\s*["\x27]([a-zA-Z0-9._:/-]+)["\x27]', line)
+            if m:
+                default = m.group(1)
+except OSError:
+    pass
+print(json.dumps([models[:24], default]))
+'''
+
+
 # Hermes' own model lists: the live /models answers it caches per provider (provider_models_cache.json); a
 # custom provider's cache key is its URL, named after the config.yaml `providers:` entry with that base_url.
 # The configured default comes first. Prints a JSON list of "provider:model".
@@ -170,6 +193,8 @@ class MachineRuntime:
         self._procs_at = 0.0
         self._bg: set[asyncio.Task] = set()
         self.managed = {}
+        self._api_default = ""
+        self._api_checked = 0.0
         self._models: tuple[float, list[str]] = (0.0, [])
 
     @property
@@ -447,7 +472,7 @@ class MachineRuntime:
         return cmd
 
     async def new_session(self, name: str, workdir: str = "~", by_admin: bool = False, by_api: bool = False,
-                          files_dir: str = "", model: str = "", resume: str = "") -> dict:
+                          files_dir: str = "", model: str = "", resume: str = "", job_servers=()) -> dict:
         """Start a tmux session `name` with a fresh agent in `workdir` (created if missing); returns its listing.
         Agents need the machine's allow_new_sessions; the admin's scheduled tasks (`by_admin`) do not; the
         Sessions API (`by_api`) needs allow_api_sessions instead."""
@@ -467,7 +492,11 @@ class MachineRuntime:
             raise AgentError(f"{m.name} is not reachable ({self.state}{': ' + self.error if self.error else ''})")
         if name in self.managed or any(x["name"] == name for x in await self.list_sessions()):
             raise AgentError(f"a session called {name} already exists on {m.name}")
-        if m.native or m.agent_kind == "codex":
+        if m.native or m.agent_kind == "codex" or (by_api and job_servers and m.agent_kind == "hermes"):
+            if job_servers and m.agent_kind != "claude":
+                check = "python3 -I " + ssh.q(files_dir + "/session_mcp.py") + " --check"
+                if (await self._sh(check, timeout=30)).strip() != "ok":
+                    raise AgentError("MCP connection failed. Check token, TLS certificate and endpoint.")
             path = ssh.remote_path(self.home, workdir)
             if not path.startswith("/"):
                 path = self.home + "/" + path
@@ -476,7 +505,8 @@ class MachineRuntime:
             if name in self.managed:
                 raise AgentError("session already exists")
             self.managed[name] = {"kind": m.agent_kind, "path": path, "api": by_api,
-                                  "files": files_dir, "sid": resume, "model": model}
+                                  "files": files_dir, "sid": resume, "model": model,
+                                  "job_servers": list(job_servers) if m.agent_kind != "claude" else []}
             self._save_sessions()
             if not by_api:
                 await self.list_sessions()
@@ -617,6 +647,25 @@ class MachineRuntime:
                  " (same conversation)" if sid else "")
         return f"restarted on {model or 'the default model'}" + (", same conversation" if sid else "")
 
+    async def api_models(self):
+        m = self.machine
+        if m.agent_kind == "claude":
+            return list(CLAUDE_MODELS), m.new_session_model
+        if self._api_checked and time.time() - self._api_checked < MODELS_TTL:
+            return self._models[1], self._api_default
+        if m.agent_kind == "hermes":
+            models = await self.list_models()
+            provider, model = await self.hermes_default_model()
+            self._api_default = f"{provider}:{model}" if provider and model else model
+        else:
+            raw = await self._sh("python3 -I -c " + ssh.q(CODEX_MODELS), timeout=2)
+            found, default = json.loads(raw or '[[], ""]')
+            models = [x for x in found if isinstance(x, str) and model_ok(x)]
+            self._models = (time.time(), models)
+            self._api_default = m.new_session_model or (default if model_ok(default) else "")
+        self._api_checked = time.time()
+        return models, self._api_default
+
     async def list_models(self) -> list[str]:
         """Model names to offer for new sessions: Claude Code's from CLAUDE_MODELS, Hermes' from its own cached
         provider lists ("provider:model"). Cached for 10 minutes; [] when Hermes' list cannot be read."""
@@ -717,10 +766,10 @@ class MachineRuntime:
                     record["sid"] = sid
                     self._save_sessions()
                 turn = Session(record["kind"], record["path"], remember, sid=record["sid"],
-                               files=record["files"], model=record["model"] or (
+                               job_servers=record.get("job_servers", ()), files=record["files"], model=record["model"] or (
                                    self.machine.new_session_model if record["kind"] != "hermes" else ""),
                                permissions=self.machine.new_session_permission_mode,
-                               events=getattr(self.engine, "events", None), label=session)
+                               events=None if record.get("api") else getattr(self.engine, "events", None), label=session)
                 prompt = with_summary(prompt, record.get("summary"))
                 answer = await turn.ask(self.conn, prompt, timeout)
                 record.pop("summary", None)

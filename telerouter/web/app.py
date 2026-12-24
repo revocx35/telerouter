@@ -2243,7 +2243,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     @app.get("/v1/machines")
     async def v1_machines(request: Request):
         api_token(request)
-        return {"machines": engine.api_sessions.machines()}
+        return {"machines": await engine.api_sessions.machines()}
 
     @app.get("/v1/sessions")
     async def v1_sessions(request: Request):

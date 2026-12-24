@@ -564,18 +564,23 @@ curl --cacert ca.pem -H "$H" https://<host>:8443/v1/sessions/s_0123456789ab     
 
 | Endpoint | |
 |---|---|
-| `GET /v1/machines` | machines that allow API sessions |
-| `POST /v1/sessions` | `{machine?, name?, folder?, prompt?, timeout?, model?, mcp_servers?}` → 202 with the session (`starting`); `model` overrides the machine's new-session model (Hermes machines: passed as `hermes --model`) |
-| `GET /v1/sessions[/{id}]` | this token's sessions: `state` (`starting`, `working`, `idle`, `lost`, `failed`, `closed`), `reply` (last answer), `turns`, `error` |
-| `GET /v1/sessions/{id}/screen?history=N` | the pane as plain text |
+| `GET /v1/machines` | enabled, opted-in machines with agent_kind, supports_mcp_servers, models and default_model |
+| `POST /v1/sessions` | `{machine?, name?, folder?, prompt?, timeout?, model?, mcp_servers?}` → 202 with the session (`starting`); `model` overrides the machine's new-session model (Hermes uses `provider:model`) |
+| `GET /v1/sessions[/{id}]` | this token's sessions: `state` (`starting`, `working`, `idle`, `lost`, `failed`, `closing`, `closed`), `reply` (last answer), `turns`, `error` |
+| `GET /v1/sessions/{id}/screen?history=N` | last native reply or plain terminal text |
 | `POST /v1/sessions/{id}/messages` | `{text, timeout?}`: the next task (409 while it is working) |
-| `DELETE /v1/sessions/{id}` | close the tmux session and remove its MCP files |
+| `DELETE /v1/sessions/{id}` | interrupt the turn, close the session and remove its MCP files |
 
-A session is an ordinary tmux session (watch it on the *tmux sessions* page), running the machine's agent with its
-new-session model and permission mode. `mcp_servers` (Claude Code machines only) gives just this session's agent
-extra MCP servers; their tokens are written to a 0600 file on the machine, never put on a command line. An app sees
-and controls only the sessions it started, at most 10 open at once. Revoking the token detaches its sessions (close
-them on the tmux page).
+Use the machine ID when more than one machine is available. Model suggestions are optional and may
+depend on the signed-in account. Omit `model` or send an empty string for the machine or CLI default.
+For Hermes use e.g. `deepseek:deepseek-flash`. Claude Code, Codex and Hermes accept up to five
+`mcp_servers` per session. Codex and Hermes require Python 3 on the SSH host and use native sessions
+for these jobs. Job tools run unattended. Use a trusted machine and a separate, limited token per job.
+The CLI's other configured tools and host account permissions can still apply.
+
+An app controls only its own sessions, up to ten active at once. Close each with DELETE before revoking
+the app token. Retry DELETE after a connection or cleanup failure. A restart marks interrupted turns
+`lost` without replay. Check the job before deciding whether to send another message.
 
 ## Calls you ask for
 

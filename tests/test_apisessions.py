@@ -24,6 +24,7 @@ class FakeRT:
         self.machine = machine
         self.state = "ready"
         self.home = "/home/u"
+        self.managed = {}
         self.written: dict[str, str] = {}
         self.started: list[tuple] = []
         self.killed: list[str] = []
@@ -34,17 +35,20 @@ class FakeRT:
 
     async def _sh(self, cmd, input=None, timeout=30):
         self.shell.append(cmd)
+        if "printf ok" in cmd:
+            return "ok"
         return ""
 
     async def _write_remote(self, path, content):
         self.written[path] = content
         return True
 
-    async def new_session(self, name, workdir="~", by_admin=False, by_api=False, files_dir="", model=""):
+    async def new_session(self, name, workdir="~", by_admin=False, by_api=False, files_dir="", model="", job_servers=()):
         assert by_api
         if not self.machine.allow_api_sessions:
             raise AgentError("not allowed")
         self.started.append((name, workdir, files_dir))
+        self.managed[name] = job_servers
         self.model = model
         return {"name": name, "path": "/home/u/" + workdir.lstrip("~/")}
 
@@ -211,7 +215,7 @@ def test_validation(env):
     assert c.post("/v1/sessions", content=b"x" * 400_000, headers=auth(good)).status_code == 413
     rt.machine.agent_kind = "hermes"
     r = c.post("/v1/sessions", json={"mcp_servers": [{"name": "adm", "url": "https://x/mcp"}]}, headers=auth(good))
-    assert r.status_code == 400 and "Claude Code" in r.json()["detail"]
+    assert r.status_code == 202
 
 
 def test_open_session_cap_per_app(env):
@@ -407,3 +411,71 @@ def test_hermes_models_script_reads_the_cache(tmp_path, monkeypatch):
                          env={"HOME": str(tmp_path)}, check=True).stdout
     assert json.loads(out) == ["deepseek:deepseek-flash", "deepseek:deepseek-flash", "deepseek:deepseek-v4-pro",
                                "explabs:claude-opus-5.5", "explabs:glm-5"]
+
+
+@pytest.mark.parametrize("kind", ["codex", "hermes"])
+def test_job_tools_followups_and_close(env, kind):
+    c, eng, rt, token, _ = env
+    rt.machine.agent_kind = kind
+    key, _ = token(["sessions"], "app")
+    headers = auth(key)
+    model = "provider:model" if kind == "hermes" else "model"
+    async def suggestions():
+        return [model], model
+    rt.api_models = suggestions
+    machine = c.get("/v1/machines", headers=headers).json()["machines"][0]
+    assert machine["supports_mcp_servers"] and machine["agent_kind"] == kind
+    assert machine["models"] == [model] and machine["default_model"] == model
+    body = {"prompt": "probe", "model": model, "mcp_servers": [
+        {"name": "adm", "url": "https://example.org/mcp", "token": "private_value"}]}
+    result = c.post("/v1/sessions", headers=headers, json=body)
+    assert result.status_code == 202
+    path = "/v1/sessions/" + result.json()["id"]
+    assert wait_for(lambda: c.get(path, headers=headers).json()["turns"] == 1)
+    name, _, folder = rt.started[0]
+    assert rt.model == model and rt.managed[name] == ["adm"]
+    assert "private_value" in rt.written[folder + "/servers.json"]
+    assert "private_value" not in str(rt.shell) + (eng.store.dir / "api_sessions.json").read_text()
+    assert c.get(path + "/screen", headers=headers).json()["screen"] == rt.reply
+    assert c.post(path + "/messages", headers=headers, json={"text": "again"}).status_code == 202
+    assert wait_for(lambda: c.get(path, headers=headers).json()["turns"] == 2)
+    rt.machine.allow_api_sessions = False
+    assert c.post(path + "/messages", headers=headers, json={"text": "again"}).status_code == 403
+    assert c.delete(path, headers=headers).json()["state"] == "closed"
+    assert rt.killed == [name] and folder in rt.shell[-1]
+
+
+def test_close_during_start(env):
+    c, eng, rt, token, _ = env
+    rt.machine.agent_kind = "codex"
+    key, _ = token(["sessions"], "app")
+    order = []
+    async def writing(path, content):
+        order.append("writing")
+        try:
+            await asyncio.sleep(30)
+        finally:
+            order.append("cancelled")
+    rt._write_remote = writing
+    result = c.post("/v1/sessions", headers=auth(key), json={
+        "mcp_servers": [{"name": "adm", "url": "https://example.org/mcp"}]})
+    assert wait_for(lambda: order)
+    path = "/v1/sessions/" + result.json()["id"]
+    assert c.delete(path, headers=auth(key)).json()["state"] == "closed"
+    assert order == ["writing", "cancelled"] and not rt.started and "rm -rf" in rt.shell[-1]
+
+
+def test_failed_cleanup_can_retry_after_restart(env):
+    c, eng, rt, token, _ = env
+    rt.machine.agent_kind = "codex"
+    key, _ = token(["sessions"], "app")
+    result = c.post("/v1/sessions", headers=auth(key), json={
+        "mcp_servers": [{"name": "adm", "url": "https://example.org/mcp"}]})
+    path = "/v1/sessions/" + result.json()["id"]
+    assert wait_for(lambda: c.get(path, headers=auth(key)).json()["state"] == "idle")
+    rt.state = "stopped"
+    assert c.delete(path, headers=auth(key)).status_code == 502
+    eng.api_sessions = ApiSessions(eng, eng.store.dir / "api_sessions.json")
+    rt.state = "ready"
+    assert c.post(path + "/messages", headers=auth(key), json={"text": "again"}).status_code == 409
+    assert c.delete(path, headers=auth(key)).json()["state"] == "closed"

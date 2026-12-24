@@ -618,22 +618,28 @@ with the `sessions` scope (hashed, revocable, edited on the MCP access page); ta
 with the login throttle (`v1:<ip>`).
 
 `POST /v1/sessions` validates and records the session (`s_<12 hex>`, state `starting`) and answers 202; a background
-task then (1) writes the session's MCP files when `mcp_servers` are given - `~/.telerouter/api/<name>/` with
-`settings.json` (`permissions.allow: mcp__<name>`: nobody answers prompts), `mcp.json` (bearer tokens) and
-`extra-ca.pem`, all 0600 via `_write_remote` (stdin, never argv) - (2) runs `MachineRuntime.new_session(...,
-by_api=True, files_dir=...)`, whose launch line adds `--settings`/`--mcp-config` and exports `NODE_EXTRA_CA_CERTS`,
-and answers Claude Code's start-up dialogs like every new session (an optional `model` replaces the machine's
-new-session model; on Hermes machines only an explicit `model` is passed, as `hermes --model`), and (3) types the prompt with `ask()` and the
-header `task from the app "<token name>" (telerouter Sessions API): nobody is watching ...`, waiting up to
-`timeout` (default the machine's reply timeout, max 24 h). The answer is read like any foreign tmux session's
-(transcript / Hermes hook event) and stored as `reply`, `turns` += 1, state `idle`. Follow-ups
-(`/messages`) do the same; a session that is `starting`/`working` refuses them (409).
+task writes private files through SSH stdin (0700 directory, 0600 files under `~/.telerouter/api/<target>/`).
+Claude Code uses settings.json, mcp.json and NODE_EXTRA_CA_CERTS with server allow rules. Codex and Hermes
+jobs with servers use native sessions. The SSH host runs `python3 -I session_mcp.py` once per server
+over stdio. The adapter reads servers.json, verifies HTTPS using just the supplied CA or system trust,
+and forwards MCP POSTs without redirects. It accepts JSON and SSE replies. A separate initialize check
+precedes startup. The registry holds names and paths only for this configuration. Codex thread start/resume
+uses required servers with tool approval enabled, read-only sandbox and untrusted command policy. Hermes
+ACP new/load gets the servers, then set_model takes `provider:model`. Native API turns have no device
+approval handler. Existing CLI permissions and tools remain relevant. These sessions share an OS user.
+
+`GET /v1/machines` adds `supports_mcp_servers`, `models` (up to 24 suggestions) and `default_model`
+(empty means CLI default unknown). Claude uses its static list, Codex and Hermes read local caches
+with a ten minute TTL. Discovery does not query model providers. Use `machine` ID and optional `model`.
+Tasks and follow-ups run through MachineRuntime.ask, timeout up to 24 hours. Native screen is the last
+reply. A busy session rejects new messages with 409.
 
 Ownership: every record carries the token id; another token gets 404 for it (not 403, so ids don't leak). Max
 10 open sessions per token. State is persisted in `/data/api_sessions.json` (no secrets); a turn cut off by a restart
-comes back as `lost` (the agent may still be working - apps decide). Closing kills the tmux session and removes
-the per-session folder; revoking a token only detaches its sessions (they keep running for the owner to inspect).
-Hermes keeps MCP servers in its global config, so `mcp_servers` needs a Claude Code machine (400 otherwise).
+comes back as `lost` (the agent may still be working - apps decide). Idle native sessions resume from the machine registry.
+DELETE requests interruption, waits for the turn task, drops the registry entry or kills tmux, then
+removes the files. A disconnected machine or cleanup error leaves `closing` for a DELETE retry (502).
+Interruption cannot undo work already sent to a tool. Revocation detaches sessions, so close first.
 
 ### 4.4 Messaging (`messaging.py`)
 

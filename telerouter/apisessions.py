@@ -2,15 +2,8 @@
 
 An app holds an MCP token with the `sessions` scope (made on the MCP access page, hashed, revocable). It may
 start sessions only on machines whose admin ticked *Allow API sessions*, and it sees, talks to and closes only
-the sessions it started itself. A session is a normal tmux session (`MachineRuntime.new_session`), so the owner
-can watch it on the tmux page; the task is typed in with a header that says which app sent it, and the answer is
-read the same way as for any other tmux session (Claude Code transcript / Hermes hook event).
-
-An app can hand the session's agent its own MCP servers (e.g. ADM gives each download job a server whose token
-reaches only that job). Those go into a per-session folder on the machine (`~/.telerouter/api/<session>/`,
-0700, files 0600: the server tokens never appear on a command line) and Claude Code is started with
-`--settings` / `--mcp-config` from there. Hermes keeps MCP servers in its global config, so sessions with MCP
-servers need a Claude Code machine.
+the sessions it started itself. Native jobs attach their tools on every turn.
+Only server names and the private remote directory are persisted here.
 
 Run state lives in `/data/api_sessions.json` (no secrets in it). A restart cannot keep waiting for a turn that
 was in flight: such sessions come back as `lost` (the agent itself may well still be working; ask again).
@@ -25,6 +18,7 @@ import os
 import re
 import secrets
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -45,7 +39,7 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
 ID_RE = re.compile(r"^s_[0-9a-f]{12}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Za-z0-9]")
 URL_RE = re.compile(r"^(https://[A-Za-z0-9.\-\[\]:]+|http://(127\.0\.0\.1|localhost)(:\d+)?)(/[A-Za-z0-9._~/%-]*)?$")
-ACTIVE = ("starting", "working", "idle", "lost")
+ACTIVE = ("starting", "working", "idle", "lost", "closing")
 
 
 class ApiError(Exception):
@@ -56,7 +50,7 @@ class ApiError(Exception):
 
 
 class SessionMcpServer(BaseModel):
-    """An MCP server the session's agent gets (Claude Code only): name, https URL, bearer, pinned CA."""
+    """An MCP server the session's agent gets: name, https URL, bearer, pinned CA."""
     name: str
     url: str
     token: str = Field(default="", max_length=512)
@@ -108,7 +102,7 @@ class NewSession(BaseModel):
     def _model(cls, v: str) -> str:
         from .models import MODEL_RE
         v = v.strip()
-        if not MODEL_RE.match(v):
+        if not MODEL_RE.match(v) or v.startswith("-"):
             raise ValueError("invalid model name")
         return v
 
@@ -157,13 +151,20 @@ class ApiSessions:
         os.replace(tmp, self.path)
 
     # -- lookups ----------------------------------------------------------------------------------------
-    def machines(self) -> list[dict]:
+    async def machines(self) -> list[dict]:
         out = []
         for m in self.engine.store.config.machines:
             if not m.allow_api_sessions or not m.enabled:
                 continue
             rt = self.engine.machine_rts.get(m.id)
-            out.append({"id": m.id, "name": m.name, "agent_kind": m.agent_kind,
+            models, default = [], m.new_session_model if m.agent_kind != "hermes" else ""
+            if rt and rt.state == "ready":
+                try:
+                    models, default = await asyncio.wait_for(rt.api_models(), 2)
+                except Exception:
+                    pass  # optional suggestions must never block discovery
+            out.append({"supports_mcp_servers": True, "models": models[:24], "default_model": default,
+                        "id": m.id, "name": m.name, "agent_kind": m.agent_kind,
                         "state": rt.state if rt else "stopped", "reply_timeout": m.reply_timeout})
         return out
 
@@ -214,8 +215,6 @@ class ApiSessions:
             raise ApiError(429, f"this app already has {len(active)} open sessions; close some first")
         rt = self._machine(body.machine)
         m = rt.machine
-        if body.mcp_servers and m.agent_kind != "claude":
-            raise ApiError(400, f"{m.name} runs {m.agent_kind}: MCP servers per session need a Claude Code machine")
         names = [s.name for s in body.mcp_servers]
         if len(set(names)) != len(names):
             raise ApiError(422, "MCP server names must differ")
@@ -227,7 +226,7 @@ class ApiSessions:
             raise ApiError(409, f"a session called {name} is already open on {m.name}")
         folder = " ".join(body.folder.split()) or f"~/telerouter-api/{name}"
         sid = "s_" + secrets.token_hex(6)
-        native = getattr(m, "native", False) or m.agent_kind == "codex"
+        native = getattr(m, "native", False) or m.agent_kind == "codex" or (m.agent_kind == "hermes" and bool(names))
         r = {"target": f"api-{sid}" if native else name, "native": native, "id": sid, "token_id": tok.id, "app": tok.name, "machine_id": m.id, "machine": m.name, "name": name,
              "folder": folder, "state": "starting", "reply": "", "error": "", "turns": 0, "created": time.time(),
              "updated": time.time(), "mcp_servers": names, "files_dir": "", "model": body.model}
@@ -246,10 +245,12 @@ class ApiSessions:
                 if not re.match(r"^/[A-Za-z0-9_./-]+$", files_dir):
                     raise AgentError(f"unusable home folder on {rt.machine.name}")
                 r["files_dir"] = files_dir
-                for path, content in session_files(body.mcp_servers).items():
+                self._save()
+                for path, content in session_files(body.mcp_servers, rt.machine.agent_kind).items():
                     if not await rt._write_remote(f"{files_dir}/{path}", content):
                         raise AgentError(f"could not write the session's MCP settings on {rt.machine.name}")
-            info = await rt.new_session(r.get("target", r["name"]), r["folder"], by_api=True, files_dir=files_dir, model=body.model)
+            info = await rt.new_session(r["target"], r["folder"], by_api=True, files_dir=files_dir,
+                                        model=body.model, job_servers=r["mcp_servers"])
             self._set(r, folder=info.get("path") or r["folder"], state="idle")
             if body.prompt.strip():
                 await self._turn(r, rt, body.prompt, body.timeout, app)
@@ -259,8 +260,8 @@ class ApiSessions:
             self._set(r, state="failed", error=str(e))
             await self._remove_files(r, rt)
         except Exception as e:
-            log.warning("API session %s failed to start: %s", r["name"], _short(e))
-            self._set(r, state="failed", error=_short(e))
+            log.warning("API session %s failed to start: %s", r["name"], type(e).__name__)
+            self._set(r, state="failed", error="could not start session")
             await self._remove_files(r, rt)
 
     async def _turn(self, r: dict, rt, text: str, timeout: int, app: str) -> None:
@@ -277,14 +278,21 @@ class ApiSessions:
         except AgentError as e:
             still = "still working" in str(e) or "outcome unknown" in str(e)
             self._set(r, state="lost" if still else "failed", error=str(e))
+            if not still and r.get("native"):
+                await self._remove_files(r, rt)
+        except Exception as e:
+            log.warning("API session %s turn failed: %s", r["id"], type(e).__name__)
+            self._set(r, state="lost", error="turn outcome unknown")
 
     async def send(self, tok: "McpToken", sid: str, body: SendText) -> dict:
         r = self._own(tok, sid)
         if r["state"] in ("starting", "working"):
             raise ApiError(409, f"the session is {r['state']}; wait for its answer")
-        if r["state"] in ("closed", "failed"):
+        if r["state"] in ("closed", "failed", "closing"):
             raise ApiError(409, f"the session is {r['state']}")
         rt = self.engine.machine_rts.get(r["machine_id"])
+        if rt and (not rt.machine.enabled or not rt.machine.allow_api_sessions):
+            raise ApiError(403, "API sessions disabled")
         if not rt or rt.state != "ready":
             raise ApiError(502, f"{r['machine']} is not reachable")
         self._set(r, state="working")
@@ -305,29 +313,37 @@ class ApiSessions:
 
     async def close(self, tok: "McpToken", sid: str) -> dict:
         r = self._own(tok, sid)
-        task = self._tasks.pop(sid, None)
+        rt = self.engine.machine_rts.get(r["machine_id"])
+        if r["state"] == "closed":
+            return self.public(r)
+        self._set(r, state="closing")
+        task = self._tasks.get(sid)
         if task:
             task.cancel()
-        rt = self.engine.machine_rts.get(r["machine_id"])
-        if rt and rt.state == "ready" and r["state"] != "closed":
+            await asyncio.gather(task, return_exceptions=True)
+        if rt and rt.state == "ready":
             try:
                 target = r.get("target", r["name"])
                 if not r.get("native") or target in rt.managed:
                     await rt.kill_session(target)
             except Exception as e:
                 raise ApiError(502, f"could not close the session: {_short(e)}") from e
-            await self._remove_files(r, rt)
+            if not await self._remove_files(r, rt):
+                raise ApiError(502, "could not remove session files, retry close")
+        else:
+            raise ApiError(502, "machine unavailable, retry close when connected")
         self._set(r, state="closed")
         log.info("API session %s (%s) closed by '%s'", r["name"], sid, tok.name)
         return self.public(r)
 
-    async def _remove_files(self, r: dict, rt) -> None:
+    async def _remove_files(self, r: dict, rt) -> bool:
         d = r.get("files_dir") or ""
         if d and re.match(r"^/[A-Za-z0-9_./-]+/\.telerouter/api/[A-Za-z0-9_.-]+$", d):
             try:
-                await rt._sh(f"rm -rf -- {ssh.q(d)}", timeout=20)
+                return (await rt._sh(f"rm -rf -- {ssh.q(d)} && printf ok", timeout=20)) == "ok"
             except Exception as e:
-                log.info("could not remove %s: %s", d, _short(e))
+                log.info("could not remove %s: %s", d, type(e).__name__)
+        return not d
 
     def revoke_token(self, token_id: str) -> None:
         """A revoked app's sessions stay open on the machine (the owner closes them on the tmux page)."""
@@ -342,8 +358,11 @@ class ApiSessions:
         t.add_done_callback(lambda _t, s=sid: self._tasks.pop(s, None) if self._tasks.get(s) is _t else None)
 
 
-def session_files(servers: list[SessionMcpServer]) -> dict[str, str]:
-    """settings.json (allow the servers' tools: nobody answers a permission prompt), mcp.json, extra-ca.pem."""
+def session_files(servers: list[SessionMcpServer], kind="claude") -> dict[str, str]:
+    """Files sent privately to the SSH host. Only the adapter reads servers.json."""
+    if kind != "claude":
+        return {"servers.json": json.dumps({s.name: s.model_dump() for s in servers}),
+                "session_mcp.py": Path(__file__).with_name("agents").joinpath("session_mcp.py").read_text()}
     mcp: dict = {"mcpServers": {}}
     for s in servers:
         entry: dict = {"type": "http", "url": s.url}

@@ -12,7 +12,7 @@ from .runtime import AgentError, _paths
 
 class Session:
     def __init__(self, kind, cwd, remember, *, sid="", model="", effort="", permissions="default",
-                 files="", instructions="", servers=None, events=None, label=""):
+                 files="", instructions="", servers=None, events=None, label="", job_servers=()):
         self.kind, self.cwd, self.remember = kind, cwd, remember
         self.sid, self.model, self.effort = sid, model, effort
         self.permissions, self.files = permissions, files
@@ -27,12 +27,13 @@ class Session:
         self.waiting = None
         self.live = False
         self.summarizing = False
+        self.job_servers = job_servers
 
     def command(self):
         args = {"codex": ["codex", "app-server"], "hermes": ["hermes", "acp"],
                 "claude": ["claude", "-p", "--output-format", "stream-json", "--verbose"]}[self.kind]
         prefix = f"{_paths()}; cd {shlex.quote(self.cwd)} || exit 1; "
-        if self.kind == "codex" and self.files:
+        if self.kind == "codex" and self.files and not self.job_servers:
             prefix += f'D={shlex.quote(self.files)}; export TR_MCP_TOKEN="$(cat "$D/mcp-token")"; '
             for i, server in enumerate(list(self.servers.values())[1:]):
                 if server.get("bearer_token_env_var"):
@@ -244,7 +245,12 @@ class Session:
             opts["model"] = self.model
         if self.instructions:
             opts["developerInstructions"] = self.instructions
-        if self.servers:
+        if self.job_servers:
+            opts["config"] = {"mcp_servers": {
+                name: {"command": "python3", "args": ["-I", self.files + "/session_mcp.py", name],
+                       "required": True, "default_tools_approval_mode": "approve"}
+                for name in self.job_servers}}
+        elif self.servers:
             opts["config"] = {"mcp_servers": self.servers}
         if self.sid:
             opts["threadId"] = self.sid
@@ -271,6 +277,9 @@ class Session:
             {"name": name, "type": "http", "url": s["url"],
              "headers": [{"name": k, "value": v} for k, v in s.get("http_headers", {}).items()]}
             for name, s in self.servers.items()]}
+        for name in self.job_servers:
+            opts["mcpServers"].append({"name": name, "command": "python3", "env": [],
+                                       "args": ["-I", self.files + "/session_mcp.py", name]})
         if self.sid:
             await self.rpc("session/load", sessionId=self.sid, **opts)
         else:

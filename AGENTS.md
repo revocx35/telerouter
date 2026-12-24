@@ -479,15 +479,22 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   0.28.0 looked for "Google Account" and could not connect a Turkish account).
 - **Sessions API (0.17, `apisessions.py`)**: `/v1/*` is outside `/api/` on purpose (bearer token, no cookie/CSRF), so
   never add a `/v1` route without `api_token()`. A `sessions` token sees only its own sessions (404 for others). Per-session
-  MCP files go through `_write_remote` (stdin) into `~/.telerouter/api/<name>/` and are passed as `--settings`/`--mcp-config`;
-  never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
+  MCP files go through `_write_remote` (stdin) into `~/.telerouter/api/<name>/` (Claude uses `--settings`/`--mcp-config`).
+  Never put a server token on a command line. `MachineRuntime.new_session(by_api=True)` checks `allow_api_sessions`,
   not `allow_new_sessions`. Tests: `tests/test_apisessions.py` (FakeRT, no SSH).
 
-## Status (v0.45.0, 2026-12-23)
+- Codex and Hermes job MCP uses standalone stdlib `agents/session_mcp.py` over stdio, including on resume.
+  Never put secrets in the registry or change global provider settings. Keep TLS trust per server and retry
+  DELETE when remote cleanup fails. Exercise both `tests/test_apisessions.py` and `tests/test_native.py`.
+
+## Status (v0.46.0, 2026-12-24)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.46.0 (2026-12-24) Sessions API model discovery and per-job MCP on Codex and Hermes (ARCHITECTURE §4.3.1).
+490 tests pass. Real Claude Code, Codex and Hermes each called a private-CA HTTPS probe on two turns.
 
 0.45.0 + client 0.19.0 (2026-12-23, owner: "add support for usage viewer in smart screens so i can view my codex and
 claude usage"): *Usage* section for smart display home screens (ARCHITECTURE §3.3). 6 new tests; 479 pass. Page checked in

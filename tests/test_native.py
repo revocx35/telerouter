@@ -215,3 +215,73 @@ async def test_native_compaction_keeps_old_id_on_failure_and_seeds_once(tmp_path
     assert record["sid"] == "new" and not record.get("summary")
     await rt.reset_context("task", "clear")
     assert not record["sid"] and not record["summary"]
+
+
+@pytest.mark.parametrize("kind", ["codex", "hermes"])
+async def test_job_model_rejected_without_prompt_or_secret(kind):
+    events = [result(1)]
+    if kind == "hermes":
+        events.append(result(2, sessionId="h"))
+    conn, proc = connection(*events, {"id": len(events)+1, "error": {"message": "private"}})
+    session = Session(kind, "/tmp", Mock(), model="provider:model", files="/job", job_servers=["adm"])
+    with pytest.raises(AgentError, match="rejected") as err:
+        await session.ask(conn, "never submitted", 3)
+    sent = "".join(c.args[0] for c in proc.stdin.write.call_args_list)
+    assert "private" not in str(err.value) and "never submitted" not in sent
+    assert "provider:model" in sent and "adm" in sent and "/job/session_mcp.py" in sent
+    assert "mcp-token" not in session.command()
+
+
+@pytest.mark.parametrize("fault", ["bad token", "bad CA"])
+def test_adapter_fails_closed(monkeypatch, fault):
+    from telerouter.agents import session_mcp
+    import io
+    import ssl
+    response = Mock(status=401)
+    conn = Mock()
+    conn.getresponse.return_value = response
+    connect = Mock(return_value=conn)
+    monkeypatch.setattr(session_mcp.http.client, "HTTPSConnection", connect)
+    config = {"adm": {"url": "https://example.org/mcp", "token": "secret",
+                      "tls_ca": "bad" if fault == "bad CA" else ""}}
+    monkeypatch.setattr(session_mcp.Path, "read_text", lambda _: json.dumps(config))
+    monkeypatch.setattr(session_mcp.sys, "argv", ["bridge", "adm"])
+    monkeypatch.setattr(session_mcp.sys, "stdin", io.StringIO('{"id":1,"method":"initialize"}\n'))
+    out = io.StringIO()
+    monkeypatch.setattr(session_mcp.sys, "stdout", out)
+    session_mcp.main()
+    assert "error" in json.loads(out.getvalue()) and "secret" not in out.getvalue()
+    if fault == "bad CA":
+        connect.assert_not_called()
+    else:
+        assert connect.call_args.kwargs["context"].verify_mode == ssl.CERT_REQUIRED
+        assert conn.request.call_args.args[-1]["Authorization"] == "Bearer secret"
+
+
+async def test_codex_cached_api_models(tmp_path):
+    rt = MachineRuntime(SimpleNamespace(store=SimpleNamespace(dir=tmp_path)),
+                        Machine(name="job", host="test", username="tester", agent_kind="codex"))
+    rt._sh = AsyncMock(return_value='[["gpt-test", "-bad", "invalid space"], "gpt-test"]')
+    assert await rt.api_models() == (["gpt-test"], "gpt-test")
+    assert await rt.api_models() == (["gpt-test"], "gpt-test")
+    rt._sh.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", ["codex", "hermes"])
+async def test_native_job_restart_keeps_tools(tmp_path, kind):
+    engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path), merge_tmux_sessions=Mock())
+    machine = Machine(name="job", host="test", username="tester", agent_kind=kind,
+                      allow_api_sessions=True, list_tmux=False)
+    rt = MachineRuntime(engine, machine)
+    rt.home, rt.state = "/home/test", "ready"
+    rt._sh = AsyncMock(return_value="ok")
+    await rt.new_session("job", by_api=True, files_dir="/job", model="chosen", job_servers=["adm"])
+    rt = MachineRuntime(engine, machine)
+    rt.state = "ready"
+    rt.managed = json.loads(rt.registry.read_text())
+    assert rt.managed["job"]["job_servers"] == ["adm"]
+    assert rt.managed["job"]["model"] == "chosen"
+    rt._sh = AsyncMock(return_value="")
+    with pytest.raises(AgentError, match="MCP connection failed"):
+        await rt.new_session("other", by_api=True, files_dir="/bad", job_servers=["adm"])
+    assert "other" not in rt.managed
