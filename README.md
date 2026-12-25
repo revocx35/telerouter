@@ -192,6 +192,12 @@ and drag/resize them:
   with a chart. Same numbers as the **Usage** page, which must be turned on. Limits are read every 10 minutes while the
   screen is connected. The screen never gets the account's email, machine names or models.
 
+**Show T3 Code threads that are working** (server 0.47, client 0.20; off by default) lists the
+[T3 Code](https://github.com/pingdotgg/t3code) threads that are working on your machines in the activity pill at the bottom
+of the screen, next to telerouter's own agents: the thread's title and whether it is working, compacting its context, or
+waiting for your approval or answer. It works on every machine under **Agents & machines** that runs T3 Code; nothing has
+to be set up there. telerouter only reads T3 Code's local database, over the SSH connection it already has.
+
 Saving sends the layout to the screen at once.
 
 ## Android app (dashboard and assistant)

@@ -1186,6 +1186,7 @@ class Screen(BaseModel):
     header: bool = True                                  # device name + connection dot in the corner
     conversation: bool = True                            # show what is heard / answered during a turn
     idle_after_s: int = Field(default=45, ge=5, le=3600)  # back to the home screen this long after the answer
+    t3_threads: bool = False                             # list the T3 Code threads that are working (t3threads.py)
     clock: ScreenClock = Field(default_factory=ScreenClock)
     panels: list[ScreenPanel] = Field(default_factory=list, max_length=12)
     # what the page last reported (for the editor's aspect ratio); not settings

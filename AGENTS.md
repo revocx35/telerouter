@@ -101,8 +101,8 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - When you change env vars, API or behaviour, update README.md, `.env.example`, `docker-compose.yml`,
   ARCHITECTURE.md and this file.
 - Commits end with the Co-Authored-By trailer; commit as the GitHub noreply identity.
-- `usage_scan.py` runs on other hosts under their Python: standard library only, Python 3.6 syntax, and it must never
-  print anything but counts, ids, model names and times. Its rules and the pricing rules mirror T3 Code's (THIRD_PARTY.md):
+- `usage_scan.py` and `t3_watch.py` run on other hosts under their Python: standard library only, Python 3.6 syntax, and it must never
+  print anything but counts, ids, model names and times (`t3_watch.py`: thread ids, titles and states). The scanner's rules and the pricing rules mirror T3 Code's (THIRD_PARTY.md):
   keep that notice, and compare totals with a real T3 Code after changing them.
 - `usage.js` sets data-driven sizes and colors with `css()` (element.style): the CSP blocks style attributes. Provider
   colors `--u-claude`/`--u-codex` are checked for color blindness and contrast in both themes; don't change them by eye.
@@ -112,7 +112,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 `telerouter/` server (web/app.py API + UI routes, web/static/ the UI, voice/, agents/, router/ calls, sip/ + media/,
 mcp.py, gateway.py = external MCP servers re-served on /mcp, screens.py = smart display home screens, gmail.py = Gmail accounts + gmail_* tools (gmail_imap.py =
 the app-password IMAP/SMTP backend), classroom.py = Google Classroom accounts + classroom_* tools, browser.py = the built-in Google browser (CDP client; the
-image is in `browser/`), sso.py, scheduler.py, quiet.py, usage.py + usage_scan.py + usage_prices.py = the Usage page (UI in web/static/usage.js), nowaste.py = its no waste tasks, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
+image is in `browser/`), sso.py, scheduler.py, quiet.py, usage.py + usage_scan.py + usage_prices.py = the Usage page (UI in web/static/usage.js), nowaste.py = its no waste tasks, t3threads.py + t3_watch.py = T3 Code threads on smart screens, tmux.py = the tmux page's commands and parsers), `client/` the Linux/macOS speaker client, `tests/` pytest, `tools/` test
 helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §2. The Android app is a separate repo
 (telerouter-android) that shows this web UI.
 
@@ -382,6 +382,10 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   A new `display` field must be passed at both `setScreen(...)` calls in the page's JS, in `snapshot()` and in
   `set_screen()`'s push. Client 0.19 is needed; change the `ui-0.xx` revision in `_sse` with every page change, so an
   open kiosk page reloads. Tests: `tests/test_screen_usage.py`.
+- **T3 Code threads (0.47, `t3threads.py` + `t3_watch.py`)**: the tables are T3 Code's private ones (checked with v0.1.17,
+  `orchestration_v2_projection_*` in `statev2.sqlite`): when threads stop showing after a T3 Code update, check them first
+  (`python3 -I telerouter/t3_watch.py` on the host prints what it sees). Open that database with `mode=ro` only, and
+  never print a prompt, reply or tool input. A thread whose turn ended but waits on a background command isn't listed. Never send these activities to phones.
 - **RTSP cameras (0.24, `camera.py`)**: ffmpeg's stderr and its "Impossible to open '<url>'" line contain the camera
   password: never log stderr, only `_why(redact(...))`. Never put the URL with credentials on ffmpeg's command line:
   it goes through the 0600 ffconcat file (`-f concat -safe 0 -protocol_whitelist file,rtsp,...`). Checked with real
@@ -491,11 +495,15 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Check the physical path and effective sandbox on both start and resume. Do not change voice, task or
   ordinary Codex permissions. Hermes' SSH account is its filesystem boundary.
 
-## Status (v0.46.1, 2026-12-24)
+## Status (v0.47.0, 2026-12-25)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.47.0 + client 0.20.0 (2026-12-25, owner: "add an t3 code thread tracking in telerouter smart screens ... same way as it
+shows for the telerouter agents that are working"): T3 Code threads in the activity pill (ARCHITECTURE §3.3), a checkbox per screen.
+The pill now lists several activities. 506 tests pass.
 
 0.46.1 (2026-12-24) Optional Codex app job folder for unattended transfers. 500 tests pass.
 Real Sessions API over SSH with a private CA, MCP, a 5 MiB download and curl PUT on Claude Code,

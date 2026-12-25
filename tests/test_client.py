@@ -774,8 +774,15 @@ def test_native_activity_overlap_and_disconnect():
     display.set_connected(True)
     display.activity(dict(id="a", label="A", text="Working"))
     display.activity(dict(id="b", label="B", text="Reading"))
-    assert display.snapshot()["activity"] == "B · Reading"
+    rows = lambda: [f"{r['label']} · {r['text']}" for r in display.snapshot()["activity"]]
+    assert rows() == ["B · Reading", "A · Working"]
     display.activity(dict(id="b", done=True))
-    assert display.snapshot()["activity"] == "A · Working"
+    assert rows() == ["A · Working"]
+    for uid in ("x", "y"):
+        display.activity(dict(id=uid, kind="t3", label=uid, text="Working"))
+    assert rows() == ["A · Working", "x · Working", "y · Working"]
+    display.activity(dict(id="y", kind="t3", label="y", text="Waiting for approval"))
+    display.activity(dict(id="x", kind="t3", label="x", text="Compacting context"))
+    assert rows() == ["A · Working", "y · Waiting for approval", "x · Compacting context"]
     display.set_connected(False)
     assert not display.snapshot()["activity"]

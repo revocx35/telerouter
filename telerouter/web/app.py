@@ -1238,6 +1238,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         sent = await screensmod.push(engine, cid)
         screensmod.calendar_soon(engine, cid)
         screensmod.usage_soon(engine, cid)
+        engine.t3_threads.soon()
         log.info("screen '%s' saved (%d sections)%s", c.name, len(new.panels), ", sent to the device" if sent else "")
         return {**screen_out(c), "sent": sent}
 
@@ -1247,6 +1248,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         cfg.screens = [x for x in cfg.screens if x.client_id != cid]
         store.save()
         await screensmod.push(engine, cid)
+        engine.t3_threads.soon()
         return screen_out(c)
 
     @app.post("/api/tasks/{tid}/context/{mode}")
@@ -2395,6 +2397,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                         await conn.send_json(screensmod.message(engine, client.id))
                         screensmod.calendar_soon(engine, client.id)
                         screensmod.usage_soon(engine, client.id)
+                        engine.t3_threads.soon()
                     if conn.display or (conn.agent_events and conn.client.agent_approvals):
                         await engine.mcp.show_open_approvals(conn)
                         await engine.events.replay(conn)

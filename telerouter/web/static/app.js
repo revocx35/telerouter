@@ -568,11 +568,13 @@ async function screensPage(main, rest) {
     field("Back to the home screen after (s)", num("idle_after_s", sc.idle_after_s, { min: 5, max: 3600 }), "Once the answer was given."));
   const toggles = el("div", { class: "row" },
     chk("conversation", sc.conversation, "Show the conversation while you talk"),
-    chk("header", sc.header, "Show the device name and connection dot"));
+    chk("header", sc.header, "Show the device name and connection dot"),
+    chk("t3_threads", sc.t3_threads, "Show T3 Code threads that are working"));
   const onSetting = () => {
     const f = formData(settings);
     sc.background = f.background; sc.accent = f.accent; sc.idle_after_s = f.idle_after_s ?? 45;
     sc.conversation = $("input[name=conversation]", toggles).checked; sc.header = $("input[name=header]", toggles).checked;
+    sc.t3_threads = $("input[name=t3_threads]", toggles).checked;
     draw();
   };
   settings.addEventListener("input", onSetting); toggles.addEventListener("change", onSetting);

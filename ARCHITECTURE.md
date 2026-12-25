@@ -57,6 +57,7 @@ telerouter/
   screens.py           smart display screens: the `display` message (layout, VNC credentials, task summaries)
   apisessions.py       Sessions API (/v1): apps start agent sessions with a task; /data/api_sessions.json
   usage.py             Usage page: scans hosts over SSH, SQLite /data/usage.db, windows + sums, subscription limits
+  t3threads.py         T3 Code threads on smart screens; t3_watch.py = its watcher that runs ON the host (stdlib only)
   usage_scan.py        the scanner that runs ON the host (stdlib only, sent with `python3 -I -c`), prints token counts
   usage_prices.py      LiteLLM price table (/data/usage-prices.json), own prices, cost of a request
   nowaste.py           no waste tasks: decides when parked tasks start on the rest of a subscription's week
@@ -263,6 +264,17 @@ nothing unless a *connected* display has such a section. It reads the history wi
 again, each time only if the section's data changed. `usage_accounts` / `usage_history` drop the account email, machine
 names, models and sessions. If a tool's limits can't be read, the last known ones stay, marked `stale` ("not updated"). The
 client re-checks every field (`clean_usage`); the page counts down to the resets itself.
+
+**T3 Code threads** (server 0.47, client 0.20, `Screen.t3_threads`, off by default): while a connected display has it on,
+`t3threads.T3Threads` runs `t3_watch.py` on every machine (`Usage.hosts()`: one per account and host) through the
+existing SSH connection. The watcher reads `~/.t3/userdata/statev2.sqlite` read-only every 2 s and prints
+`[[thread id, title, state], ...]` only when it changed; it ends when its stdin closes. Threads count while a run is
+`preparing`/`starting`/`running`/`waiting`; subagent threads are left out, and nothing is listed when T3 Code's process
+is gone. The states come from pending runtime requests (approval, answer), a running compaction, or the run's status. Titles are
+checked and cut (`parse`), ids hashed, and sent as `activity` messages with `"kind": "t3"`. `sync` keeps what each
+connection was sent, so it sends only changes, repeats all on a new connection and clears them when the setting goes off. This is
+independent of `Client.agent_approvals`: it is a per-screen setting and allows nothing. Phones never get these messages
+(activity keeps the app's assistant sheet open). The page shows at most five rows, agents first, then waiting threads.
 
 On the client, `Display.set_screen` keeps the VNC credentials in the process (`_vnc_cfg`) and gives the page only
 `clean_screen()` (no passwords, numbers clamped, only http(s) frames). VNC viewers (`vnc.py`: RFB 3.3-3.8, security

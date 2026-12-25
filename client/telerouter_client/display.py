@@ -261,7 +261,7 @@ class Display:
         return {"type": "snapshot", "name": self.name, "assistant": self.assistant, "connected": self.connected,
                 "state": self.state, "turns": self.turns, "partial": self.partial, "screen": self.screen, "font_family": self.font_family,
                 "tasks": self.tasks, "calendars": self.calendars, "usage": self.usage, "frames": self.frame_origins(),
-                "approval": self._approval_ev(), "activity": self.activity_text()}
+                "approval": self._approval_ev(), "activity": self.activity_rows()}
 
     # -- call approval -----------------------------------------------------------------------------
     def _approval_ev(self) -> dict | None:
@@ -364,17 +364,22 @@ class Display:
             self.name, self.assistant = name, assistant
             self._push({"type": "name", "name": name, "assistant": assistant})
 
-    def activity_text(self):
-        if not self.activities:
-            return ""
-        return next(reversed(self.activities.values()))
+    def activity_rows(self) -> list[dict]:
+        """telerouter's own agents first (the newest on top), then T3 Code threads, those that wait for the owner first."""
+        rows = list(self.activities.values())
+        agents = [r for r in reversed(rows) if not r["t3"]]
+        return agents + sorted((r for r in rows if r["t3"]), key=lambda r: not r["waiting"])
 
     def activity(self, msg):
         uid = str(msg.get("id", ""))[:32]
-        self.activities.pop(uid, None)
+        t3 = msg.get("kind") == "t3"
+        if msg.get("done") or not t3:            # a thread keeps its place when its state changes
+            self.activities.pop(uid, None)
         if not msg.get("done"):
-            self.activities[uid] = str(msg.get("label", ""))[:64] + " · " + str(msg.get("text", ""))[:80]
-        self._push({"type": "activity", "activity": self.activity_text()})
+            text = str(msg.get("text", ""))[:80]
+            self.activities[uid] = {"label": str(msg.get("label", ""))[:64], "text": text, "t3": t3,
+                                    "waiting": text.startswith("Waiting")}
+        self._push({"type": "activity", "activity": self.activity_rows()})
 
     def set_connected(self, up: bool) -> None:
         if up != self.connected:
@@ -626,7 +631,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.19"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.20"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -838,9 +843,17 @@ body.s-call .orb span:first-child, body.s-ringing .orb span:first-child { opacit
 @keyframes rise { from { transform:translateY(1.5vh); opacity:0; } to { transform:none; opacity:1; } }
 #liveActivity { position:fixed; bottom:4vh; left:50%; transform:translateX(-50%); z-index:9;
   padding:1.5vh 3vh; border-radius:3vh; max-width:90vw; font-size:2.6vh; color:#fff;
-  background:#10293b; box-shadow:0 0.5vh 3vh #0005; pointer-events:none; overflow-wrap:anywhere; }
-#liveActivity::before { content:""; display:inline-block; height:1.2vh; width:1.2vh; border-radius:50%;
-  margin-right:1.3vh; background:#55e8c4; }
+  background:#10293b; box-shadow:0 0.5vh 3vh #0005; pointer-events:none; }
+.act { display:flex; align-items:center; white-space:nowrap; }
+.act + .act { margin-top:.8vh; }
+.act::before { content:""; flex:none; height:1.2vh; width:1.2vh; border-radius:50%; margin-right:1.3vh; background:#55e8c4; }
+.act .what { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.act .how { flex:none; margin-left:auto; padding-left:2vh; color:#a9c3d4; }
+.act.t3 { font-size:2.1vh; }
+.act.waiting::before { background:var(--think); }
+.act.waiting .how { color:var(--think); }
+.act.more { font-size:1.9vh; color:#a9c3d4; }
+.act.more::before { visibility:hidden; }
 #ask { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center;
   background:rgba(3,5,10,.94); cursor:auto; }
 #ask[hidden] { display:none; }
@@ -1445,12 +1458,22 @@ JS = r"""
   askYes.addEventListener("click", function () { answer(true); });
   askNo.addEventListener("click", function () { answer(false); });
 
+  var ACT_MAX = 5;                                     // rows of the activity pill
+
   // ---- events ------------------------------------------------------------------------------------------------
   function handle(ev) {
     if (ev.type === "snapshot" || ev.type === "activity" || (ev.type === "connected" && !ev.connected)) {
       var live = document.getElementById("liveActivity");
-      live.hidden = !ev.activity;
-      live.textContent = ev.activity || "";
+      var acts = ev.activity || [], fits = acts.length > ACT_MAX ? ACT_MAX - 1 : acts.length;
+      live.hidden = !acts.length;
+      live.textContent = "";
+      acts.slice(0, fits).forEach(function (a) {
+        var row = el("div", "act" + (a.t3 ? " t3" : "") + (a.waiting ? " waiting" : ""));
+        row.appendChild(el("span", "what", a.label));
+        row.appendChild(el("span", "how", a.text));
+        live.appendChild(row);
+      });
+      if (acts.length > fits) live.appendChild(el("div", "act more", "+" + (acts.length - fits) + " more"));
       if (ev.type === "connected") showAsk(null);
     }
     if (ev.type === "snapshot") {

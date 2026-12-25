@@ -90,6 +90,8 @@ class Engine:
         self.memory = SharedMemory(store.dir / "memory.db")
         from .usage import Usage
         self.usage = Usage(self)
+        from .t3threads import T3Threads
+        self.t3_threads = T3Threads(self)
         from .nowaste import NoWaste
         self.no_waste = NoWaste(self)
         from .apisessions import ApiSessions
@@ -127,6 +129,7 @@ class Engine:
         from . import screens
         self._spawn(screens.calendar_loop(self))
         self._spawn(screens.usage_loop(self))
+        self._spawn(self.t3_threads.loop())
         self.scheduler.resume()
         self._spawn(self.scheduler.loop())
         self._spawn(self.usage.loop())
