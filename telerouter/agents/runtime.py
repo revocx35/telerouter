@@ -442,13 +442,20 @@ class AgentRuntime:
                 elif extra.token:
                     servers[extra.name]["http_headers"] = {"Authorization": "Bearer " + extra.token}
         prompt = with_summary(prompt, a.context_summary)
-        model = a.model
-        if a.kind == "hermes" and a.hermes_provider and model:
+        model, effort, limit = a.model, a.effort, a.context_limit_k
+        voice = self.engine.store.config.voice_agent
+        if (self.current_source and self.current_source.kind in ("speaker", "phone")
+                and voice.agent_id == a.id):
+            model = voice.model or model
+            effort = voice.effort or effort
+            if voice.context_limit_k is not None:
+                limit = voice.context_limit_k
+        if a.kind == "hermes" and a.hermes_provider and model and ":" not in model:
             model = a.hermes_provider + ":" + model
         if a.kind == "hermes":
             prompt = voice_instructions(a) + "\n\n" + prompt
         self.active = Session(a.kind, self.driver.workdir, self._remember, sid=a.session_uuid,
-                              model=model, effort=a.effort, permissions=a.permission_mode,
+                              model=model, effort=effort, permissions=a.permission_mode,
                               files=self.dir, instructions=voice_instructions(a), servers=servers,
                               events=getattr(self.engine, "events", None), label=a.name)
         try:
@@ -458,12 +465,12 @@ class AgentRuntime:
                 self.agent.context_summary = ""
                 self.engine.store.save()
             reset = self.pending_reset
-            if not reset and a.context_limit_k and self.context_tokens >= a.context_limit_k * 1000:
+            if not reset and limit and self.context_tokens >= limit * 1000:
                 reset = ("compact", "", 0)
             if reset:
                 self.current_source = None
                 try:
-                    await self._reset_native(reset[0], reset[1])
+                    await self._reset_native(reset[0], reset[1], model)
                 except (AgentError, OSError) as ex:
                     log.warning("Native context maintenance failed (%s)", type(ex).__name__)
             return result
@@ -471,12 +478,12 @@ class AgentRuntime:
             self.pending_reset = None
             self.active = None
 
-    async def _reset_native(self, mode, keep):
+    async def _reset_native(self, mode, keep, model=None):
         from .native import compact
         a = self.agent
         if mode == "compact":
             summary = await compact(self.conn, a.kind, self.driver.workdir, a.session_uuid,
-                                    a.model, keep, getattr(self.engine, "events", None), a.name)
+                                    model if model is not None else a.model, keep, getattr(self.engine, "events", None), a.name)
         else:
             summary = ""
         self.agent.context_summary = summary

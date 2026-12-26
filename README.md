@@ -13,6 +13,11 @@ telerouter, through MCP, to call him on WhatsApp, and the call is connected to t
   A speaker is virtual: it takes its **microphone** from one device and its **output** from the same or
   another one, including **Google Cast speakers** (Nest, Mi Smart Speaker, any Chromecast built-in). Use a
   laptop's microphone with the good loudspeaker of a Cast speaker in the same room.
+- **Agents & machines → Configure voice agent** selects an enabled native base agent for speakers and
+  incoming assistant calls. Specific speaker and caller assignments take priority. Pick a model, effort
+  (Claude or Codex) and advised context in thousands of tokens. Blank values inherit the base settings.
+  Zero disables automatic compaction on voice turns. Voice shares the base conversation and tools, so
+  summarizing it affects future turns too. Choose **Follow default agent** to remove all voice overrides.
 - **Agents** connect over pinned SSH. Native sessions use Claude Code structured output, Codex App Server
   or Hermes ACP. Existing interactive Claude Code and Hermes sessions can still use tmux.
 - **Router**: one SIP extension on your **PBX** (FreePBX/Asterisk), direct links to

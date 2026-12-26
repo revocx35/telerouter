@@ -438,7 +438,7 @@ class CallManager:
         agent = None
         if contact and contact.inbound_agent:
             agent = e.store.agent(contact.inbound_agent)
-        agent = agent or e.store.default_agent()
+        agent = agent or e.store.voice_agent()
         if not agent:
             call.reject(480, "Temporarily Unavailable")
             return

@@ -356,3 +356,39 @@ async def test_codex_api_root_and_revoke(tmp_path):
     rt.machine.api_codex_root = ""
     with pytest.raises(AgentError, match="unavailable"):
         await rt.ask("job", "text", "")
+
+
+@pytest.mark.parametrize("kind", ["speaker", "phone", "schedule", "message"])
+async def test_voice_overrides_only_spoken_turns(kind):
+    from telerouter.models import Config, VoiceAgent
+    a = Agent(name="test", native=True, model="opus", effort="high", context_limit_k=0)
+    voice = VoiceAgent(agent_id=a.id, model="sonnet", effort="low", context_limit_k=1)
+    rt = AgentRuntime(SimpleNamespace(store=Mock(config=Config(voice_agent=voice))), a)
+    rt.driver = make_driver(a, "/home/test", "/tmp", "http://localhost")
+    rt.state = "ready"
+    rt._ready.set()
+    rt.context_tokens = 2000
+    rt._reset_native = AsyncMock()
+    rt.conn, _ = connection({"type": "result", "session_id": "id", "subtype": "success", "result": "yes"})
+    assert await rt.ask("question", Source(kind, "test")) == "yes"
+    cmd = rt.conn.create_process.call_args.args[0]
+    spoken = kind in ("speaker", "phone")
+    assert ("--model sonnet" if spoken else "--model opus") in cmd
+    assert ("--effort low" if spoken else "--effort high") in cmd
+    assert rt._reset_native.await_count == int(spoken)
+    assert (a.model, a.effort, a.context_limit_k) == ("opus", "high", 0)
+
+
+def test_voice_routing_preserves_speaker_and_nonvoice_defaults(tmp_path):
+    from telerouter.models import Speaker, VoiceAgent
+    from telerouter.store import Store
+    store = Store(str(tmp_path))
+    base, voice = Agent(name="general"), Agent(name="spoken", native=True)
+    store.config.agents = [base, voice]
+    speaker = Speaker(name="test")
+    assert store.agent_for_speaker(speaker) == base
+    store.config.voice_agent = VoiceAgent(agent_id=voice.id)
+    assert store.voice_agent() == store.agent_for_speaker(speaker) == voice
+    assert store.default_agent() == base
+    speaker.agent_id = base.id
+    assert store.agent_for_speaker(speaker) == base

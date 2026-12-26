@@ -496,3 +496,10 @@ def test_codex_workspace_is_admin_only(env):
     assert c.post("/v1/sessions", json={"name": "a"}, headers=headers).status_code == 202
     assert wait_for(lambda: len(rt.started) == 2)
     assert rt.started[1][1] == "~/jobs/a"
+
+
+async def test_voice_models_use_agent_kind_on_shared_machine():
+    rt = _Sh("claude")
+    rt.models_json = '[["gpt-5.4"], "gpt-5.4"]'
+    assert await rt.list_models("codex") == ["gpt-5.4"]
+    assert "claude-opus-5-5" in await rt.list_models()

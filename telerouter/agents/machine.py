@@ -659,6 +659,11 @@ class MachineRuntime:
                  " (same conversation)" if sid else "")
         return f"restarted on {model or 'the default model'}" + (", same conversation" if sid else "")
 
+    async def codex_models(self):
+        raw = await self._sh("python3 -I -c " + ssh.q(CODEX_MODELS), timeout=2)
+        found, default = json.loads(raw or '[[], ""]')
+        return [x for x in found if isinstance(x, str) and model_ok(x)], default
+
     async def api_models(self):
         m = self.machine
         if m.agent_kind == "claude":
@@ -670,22 +675,24 @@ class MachineRuntime:
             provider, model = await self.hermes_default_model()
             self._api_default = f"{provider}:{model}" if provider and model else model
         else:
-            raw = await self._sh("python3 -I -c " + ssh.q(CODEX_MODELS), timeout=2)
-            found, default = json.loads(raw or '[[], ""]')
-            models = [x for x in found if isinstance(x, str) and model_ok(x)]
+            models, default = await self.codex_models()
             self._models = (time.time(), models)
             self._api_default = m.new_session_model or (default if model_ok(default) else "")
         self._api_checked = time.time()
         return models, self._api_default
 
-    async def list_models(self) -> list[str]:
+    async def list_models(self, kind=None) -> list[str]:
         """Model names to offer for new sessions: Claude Code's from CLAUDE_MODELS, Hermes' from its own cached
         provider lists ("provider:model"). Cached for 10 minutes; [] when Hermes' list cannot be read."""
-        if self.machine.agent_kind == "codex":
-            return []
-        if self.machine.agent_kind != "hermes":
+        kind = kind or self.machine.agent_kind
+        if kind == "codex":
+            try:
+                return (await self.codex_models())[0] if self.state == "ready" else []
+            except (AgentError, OSError, TimeoutError, ValueError):
+                return []
+        if kind != "hermes":
             return list(CLAUDE_MODELS)
-        at, cached = self._models
+        at, cached = self._models if kind == self.machine.agent_kind else (0, [])
         if cached and time.time() - at < MODELS_TTL:
             return cached
         if self.state != "ready":
@@ -697,7 +704,8 @@ class MachineRuntime:
             log.info("[%s] Hermes' model list could not be read: %s", self.machine.name, _short(e))
             return cached
         models = list(dict.fromkeys(x for x in found if isinstance(x, str) and model_ok(x)))[:MODELS_MAX]
-        self._models = (time.time(), models)
+        if kind == self.machine.agent_kind:
+            self._models = (time.time(), models)
         return models
 
     async def hermes_default_model(self) -> tuple[str, str]:

@@ -395,6 +395,11 @@ returns `app_link`, and `Authorization: Bearer` still works on `/ws/client`.
 
 ## 4. Agents
 
+GET /api/agents includes voice_agent. PUT /api/voice-agent sets the native base and optional overrides
+or resets them with {}. GET /api/agents/{aid}/models uses the agent kind even on mixed-provider hosts.
+Explicit speaker and inbound contact routes precede the voice default. AgentRuntime applies overrides
+only to speaker and phone turns on that base. The session, lock, approvals and history stay shared.
+
 ### Native sessions (0.40)
 
 `Agent.native` selects structured requests for voice, calls, chat and agent tasks. `Machine.native`

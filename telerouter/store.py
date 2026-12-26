@@ -158,8 +158,11 @@ class Store:
         cfg = self.config
         return self.agent(cfg.default_agent_id) or next((a for a in cfg.agents if a.enabled), None)
 
+    def voice_agent(self) -> Agent | None:
+        return self.agent(self.config.voice_agent.agent_id) or self.default_agent()
+
     def agent_for_speaker(self, sp: Speaker) -> Agent | None:
-        return (self.agent(sp.agent_id) if sp.agent_id else None) or self.default_agent()
+        return (self.agent(sp.agent_id) if sp.agent_id else None) or self.voice_agent()
 
     def contact(self, cid: str) -> Contact | None:
         return next((c for c in self.config.contacts if c.id == cid), None)

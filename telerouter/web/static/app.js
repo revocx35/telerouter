@@ -827,6 +827,46 @@ async function screensPage(main, rest) {
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const PERMS = [["auto", "auto (classifier decides)"], ["default", "default (asks in the terminal)"], ["acceptEdits", "acceptEdits"], ["dontAsk", "dontAsk"], ["bypassPermissions", "bypassPermissions (dangerous)"], ["plan", "plan"]];
 
+function voiceAgentForm(data) {
+  const saved = data.voice_agent;
+  const choices = data.agents.filter(a => a.enabled && (a.native || a.kind === "codex"));
+  const base = sel("voice_base", saved.agent_id, [["", "Follow default agent"], ...choices.map(a => [a.id, a.name])]);
+  const options = el("div");
+  const body = el("div", {}, field("Base agent", base, "Applies to speakers and incoming calls without a specific agent assigned."),
+    options, el("p", { class: "hint" }, "Voice shares the base agent’s conversation and tools. Messages and tasks keep their own settings."));
+  let picker, effort, limit;
+  function draw() {
+    const a = choices.find(x => x.id === base.value);
+    options.replaceChildren();
+    if (!a) {
+      options.append(el("p", { class: "hint" }, "Choose an enabled native agent to customize voice settings."));
+      return;
+    }
+    const v = a.id === saved.agent_id ? saved : {};
+    const models = modelPicker("voice_model", v.model || "");
+    picker = models;
+    models.input.placeholder = a.model || "Provider default";
+    const levels = EFFORTS.filter(e => a.kind !== "codex" || e !== "max");
+    effort = sel("voice_effort", v.effort || "", [["", "Use base setting (" + (a.effort || "default") + ")"], ...levels]);
+    limit = num("voice_context", v.context_limit_k, { min: 0, max: 2000, placeholder: String(a.context_limit_k) });
+    options.append(field("Model", models.el, "Leave blank to use the base model."),
+      a.kind === "hermes" ? el("p", { class: "hint" }, "Hermes does not support effort overrides.") : field("Effort", effort),
+      field("Advised context (thousands of tokens)", limit, "After a voice reply at this limit, the shared conversation is summarized. Leave blank to inherit or enter 0 to disable for voice."));
+    models.set([], "Loading models…");
+    api("GET", `/api/agents/${a.id}/models`).then(r => models.set(r.models, r.models.length ? "" : "Type a model name"))
+      .catch(() => models.set([], "Couldn’t load models. Type a model name."));
+  }
+  base.addEventListener("change", draw);
+  draw();
+  modal("Voice agent", body, close => [el("button", { class: "primary", onclick: async () => {
+    if (base.value && !limit.reportValidity()) return;
+    const payload = base.value ? { agent_id: base.value, model: picker.input.value.trim(), effort: effort.value,
+      context_limit_k: limit.value === "" ? null : Number(limit.value) } : {};
+    await act(() => api("PUT", "/api/voice-agent", payload), "Voice agent saved");
+    close(); route();
+  } }, "Save")]);
+}
+
 async function agents(main) {
   const [data, mdata] = await Promise.all([api("GET", "/api/agents"), api("GET", "/api/machines")]);
   data.machines = mdata.machines;
@@ -849,6 +889,9 @@ async function agents(main) {
       el("p", { class: "hint" }, "telerouter logs in over SSH with its own key, starts the agent (Claude Code or Hermes) inside a tmux session you can attach to, types each voice request into it and reads the answer through the agent's hooks. The agent gets telerouter's MCP tools through an SSH reverse tunnel (127.0.0.1 on the agent host). Add this public key to ~/.ssh/authorized_keys of the user on each machine:"),
       copyBox(data.ssh_public_key),
       el("p", { class: "hint" }, "Install and sign in to the agent on its SSH host. Native sessions use structured messages. Only terminal sessions need tmux.")),
+    el("div", { class: "card row" }, el("h2", {}, "Voice agent"),
+      el("span", { class: "muted" }, data.agents.find(a => a.id === data.voice_agent.agent_id)?.name || "Follows default agent"),
+      el("span", { class: "spacer" }), el("button", { onclick: () => voiceAgentForm(data) }, "Configure voice agent")),
     machinesCard,
     el("div", { class: "row" }, el("button", { class: "primary", onclick: () => mdata.machines.length ? agentForm(null, data) : toast("Add the machine first", true) }, "Add agent"),
       data.agents.length > 1 ? el("label", { class: "chk" }, "Default agent:", sel("default", data.default_agent_id, data.agents.map(a => [a.id, a.name]))) : ""),

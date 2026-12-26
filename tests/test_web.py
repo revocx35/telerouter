@@ -308,3 +308,18 @@ def test_change_username(c, settings):
     assert c.get("/api/account").status_code == 401
     assert c.post("/api/login", json={"username": "admin", "password": PW}).status_code == 401
     assert c.post("/api/login", json={"username": "NEW.USER-2", "password": PW}).status_code == 200
+
+
+def test_voice_agent(c):
+    h = {"X-CSRF-Token": setup_admin(c)}
+    m = c.post("/api/machines", json={"name": "box", "host": "localhost", "username": "me"}, headers=h).json()
+    for name in ("Default", "Voice"):
+        a = c.post("/api/agents", json={"name": name, "machine_id": m["id"], "native": True}, headers=h).json()
+    v = dict(agent_id=a["id"], model="sonnet", effort="low", context_limit_k=0)
+    for bad in ({"model": "--flag"}, {"context_limit_k": -1}, {"effort": "invalid"}):
+        assert c.put("/api/voice-agent", json=v | bad, headers=h).status_code == 422
+    assert c.put("/api/voice-agent", json=v, headers=h).json() == v
+    data = c.get("/api/agents").json()
+    assert data["voice_agent"] == v and data["default_agent_id"] != a["id"]
+    c.delete("/api/agents/" + a["id"], headers=h)
+    assert not c.get("/api/agents").json()["voice_agent"]["agent_id"]

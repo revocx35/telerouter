@@ -495,11 +495,14 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Check the physical path and effective sandbox on both start and resume. Do not change voice, task or
   ordinary Codex permissions. Hermes' SSH account is its filesystem boundary.
 
-## Status (v0.47.1, 2026-12-26)
+## Status (v0.48.0, 2026-12-26)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.48.0 (2026-12-26): Voice agent overrides apply per spoken turn. Keep explicit routes ahead of
+Store.voice_agent() and leave Store.default_agent() for nonvoice users. Model lists follow agent kind.
 
 0.47.1 (2026-12-26): `GET /v1/machines` gives every model an agent offers instead of the first 24 (Hermes has hundreds, so
 apps such as Kopyo missed most of them). 506 tests pass.

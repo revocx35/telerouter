@@ -1266,6 +1266,20 @@ class UsageSettings(UsagePrices):
     no_waste: NoWasteSettings = Field(default_factory=NoWasteSettings)
 
 
+class VoiceAgent(BaseModel):
+    agent_id: str = ""
+    model: str = ""
+    effort: Literal["", "low", "medium", "high", "xhigh", "max"] = ""
+    context_limit_k: int | None = Field(default=None, ge=0, le=2000)
+
+    @field_validator("model")
+    @classmethod
+    def valid_model(cls, v: str) -> str:
+        if not MODEL_RE.fullmatch(v) or v.startswith("-"):
+            raise ValueError("invalid model name")
+        return v
+
+
 class Config(BaseModel):
     version: int = 1
     admin: Admin | None = None
@@ -1279,6 +1293,7 @@ class Config(BaseModel):
     enrollments: list[Enrollment] = Field(default_factory=list)
     agents: list[Agent] = Field(default_factory=list)
     default_agent_id: str = ""
+    voice_agent: VoiceAgent = Field(default_factory=VoiceAgent)
     mcp_tokens: list[McpToken] = Field(default_factory=list)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     calls: CallSettings = Field(default_factory=CallSettings)

@@ -40,7 +40,7 @@ from ..agents.runtime import AgentError
 from ..engine import Engine
 from ..logbuffer import LogBuffer
 from ..memory import MemError, Who
-from ..models import (SECRET_FIELDS, TelegramBot, Admin, Agent, CallSettings, CastDevice, Client, Contact, Enrollment, ExternalMcpServer,
+from ..models import (SECRET_FIELDS, TelegramBot, Admin, Agent, VoiceAgent, CallSettings, CastDevice, Client, Contact, Enrollment, ExternalMcpServer,
                       GmailSettings, Integration, Machine, McpToken, Pbx, QuietHours, NoWasteSettings, ScheduledTask, SecuritySettings, Speaker, SsoSettings,
                       UsagePrices, VoiceSettings, FONTS, Screen)
 from ..router.calls import CallError
@@ -951,7 +951,27 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         return {"agents": [redact({**a.model_dump(), "host_key_fingerprint": sshmod.fingerprint(a.host_key) if a.host_key else ""})
                            for a in cfg.agents],
                 "ssh_public_key": engine.ssh_keys.public, "default_agent_id": cfg.default_agent_id,
+                "voice_agent": cfg.voice_agent,
                 "runtime": {aid: rt.info() for aid, rt in engine.agent_rts.items()}}
+
+    @app.get("/api/agents/{aid}/models")
+    async def agent_models(aid: str):
+        a = find(cfg.agents, aid)
+        rt = engine.machine_rts.get(a.machine_id)
+        models = await rt.list_models(a.kind) if rt else (list(CLAUDE_MODELS) if a.kind == "claude" else [])
+        return {"models": models}
+
+    @app.put("/api/voice-agent")
+    async def set_voice_agent(body: VoiceAgent):
+        if body.agent_id:
+            a = find(cfg.agents, body.agent_id)
+            if not a.enabled or not (a.native or a.kind == "codex"):
+                raise HTTPException(422, "Choose an enabled native agent")
+            if (a.kind == "hermes" and body.effort) or (a.kind == "codex" and body.effort == "max"):
+                raise HTTPException(422, "Unsupported effort for this agent")
+        cfg.voice_agent = body if body.agent_id else VoiceAgent()
+        store.save()
+        return cfg.voice_agent
 
     @app.post("/api/agents/mcp-certificate")
     async def mcp_server_cert(body: UrlBody):
@@ -1494,6 +1514,9 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                 a.native != new.native and new.kind != "claude"):
             new.session_uuid = ""
             new.context_summary = ""
+        if cfg.voice_agent.agent_id == aid and (
+                not new.enabled or new.kind != a.kind or not (new.native or new.kind == "codex")):
+            cfg.voice_agent = VoiceAgent()
         replace(cfg.agents, new)
         store.save()
         await engine.apply_config()
@@ -1509,6 +1532,8 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             except Exception:
                 pass
         cfg.agents.remove(a)
+        if cfg.voice_agent.agent_id == aid:
+            cfg.voice_agent = VoiceAgent()
         cfg.mcp_tokens = [t for t in cfg.mcp_tokens if t.agent_id != aid]
         if cfg.default_agent_id == aid:
             cfg.default_agent_id = cfg.agents[0].id if cfg.agents else ""
@@ -2336,7 +2361,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         engine.attach_client(conn)
         log.info("speaker '%s' connected from %s", client.name, ip)
         fed = next((s for s in store.config.speakers if s.mic == client.id), None)
-        agent = store.agent_for_speaker(fed) if fed else store.default_agent()
+        agent = store.agent_for_speaker(fed) if fed else store.voice_agent()
         await conn.send_json({"type": "config", "volume": 100, "server_version": settings.version,
                               "client_id": client.id, "name": client.name,
                               "assistant": agent.name if agent else "",
