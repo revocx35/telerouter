@@ -495,11 +495,16 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Check the physical path and effective sandbox on both start and resume. Do not change voice, task or
   ordinary Codex permissions. Hermes' SSH account is its filesystem boundary.
 
-## Status (v0.48.0, 2026-12-26)
+## Status (v0.49.0, 2026-12-26)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.49.0 (2026-12-26, owner: "add an continuous task option to no waste tasks ... for example make an video and upload to my yt
+channel ... select how many no waste tasks can run at the same time"): `repeat: "continuous"` and `NoWasteRule.concurrent`
+(ARCHITECTURE §4.6). `count` is now only the number per round. 519 tests pass. UI checked in
+Chromium at 1440 and 390 px.
 
 0.48.0 (2026-12-26): Voice agent overrides apply per spoken turn. Keep explicit routes ahead of
 Store.voice_agent() and leave Store.default_agent() for nonvoice users. Model lists follow agent kind.

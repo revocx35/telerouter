@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from telerouter.cron import describe
 from telerouter.models import Machine, NoWasteRule, NoWasteSettings, ScheduledTask
 from telerouter.nowaste import NoWaste, period_start
 from telerouter.scheduler import Scheduler
@@ -63,6 +64,9 @@ async def tick(e, nw, when: float) -> list[str]:
             r["started"] = when
             out.append(t.name)
     await _settle(e.scheduler)
+    for t in e.store.config.tasks:                                         # runs end at once
+        for r in e.scheduler.st(t.id)["runs"][before[t.id]:]:
+            r["ended"] = when
     return out
 
 
@@ -132,6 +136,71 @@ async def test_how_often_and_how_many(tmp_path):
     assert await tick(e, nw, SAT + 7 * 86400 + 60) == ["weekly", "always"]
 
 
+async def test_continuous_tasks_do_not_wait_for_the_interval(tmp_path):
+    e, nw = setup(tmp_path, ("video", {"repeat": "continuous"}), ("a", {}))
+    assert await tick(e, nw, SAT - 30) == []
+    assert await tick(e, nw, SAT + 60) == ["video"]                         # one place
+    assert await tick(e, nw, SAT + 90) == ["a"]                             # its round is due and it waited longer
+    reads = e.usage.reads
+    assert await tick(e, nw, SAT + 200) == [] and e.usage.reads == reads    # too soon, and no limit read for it
+    assert await tick(e, nw, SAT + 400) == ["video"]
+    assert await tick(e, nw, SAT + 720) == ["video"]
+    assert await tick(e, nw, SAT + 3695) == ["a"]                           # video's runs did not push a's round back
+    e.usage.used = 85.0
+    assert await tick(e, nw, SAT + 4100) == []                              # the share holds for them too
+
+
+async def test_a_failing_continuous_task_backs_off(tmp_path):
+    e, nw = setup(tmp_path, ("video", {"repeat": "continuous"}))
+    ask = e.machine_rts[e.store.config.machines[0].id].ask
+
+    async def fail(*a, **kw):
+        raise OSError("no")
+    e.machine_rts[e.store.config.machines[0].id].ask = fail
+    started = [m for m in range(1, 200) if await tick(e, nw, SAT + m * 60)]
+    assert started == [1, 11, 31, 71, 151]
+    e.machine_rts[e.store.config.machines[0].id].ask = ask
+    assert await tick(e, nw, SAT + 271 * 60) == ["video"] and await tick(e, nw, SAT + 277 * 60) == ["video"]
+
+
+async def test_how_many_at_the_same_time(tmp_path):
+    e, nw = setup(tmp_path, *((n, {}) for n in "abc"), ("video", {"repeat": "continuous"}), count=1, concurrent=2)
+    ids = {t.name: t.id for t in e.store.config.tasks}
+    busy = SimpleNamespace(cancel=lambda: None)
+    assert await tick(e, nw, SAT + 60) == ["a", "video"]                    # one per round, and the free place
+    e.scheduler.running[ids["video"]] = busy
+    e.usage.now = SAT + 3700
+    await nw.tick(SAT + 3700)
+    assert [len(e.scheduler.st(ids[n])["runs"]) for n in "abc"] == [1, 1, 0]
+    e.scheduler.running[ids["b"]] = busy
+    e.usage.now = SAT + 7400
+    await nw.tick(SAT + 7400)                                               # both places taken
+    assert [len(e.scheduler.st(ids[n])["runs"]) for n in "abc"] == [1, 1, 0]
+
+
+async def test_a_task_turned_off_while_the_limits_are_read_does_not_start(tmp_path):
+    e, nw = setup(tmp_path, ("a", {}))
+    read = e.usage.read_limits
+
+    async def slow(refresh):
+        await read(refresh)
+        e.store.config.tasks[0] = e.store.config.tasks[0].model_copy(update={"enabled": False})   # as the API does
+    e.usage.read_limits = slow
+    assert await tick(e, nw, SAT + 60) == []
+
+
+def test_old_rules_keep_their_most_at_once():
+    assert NoWasteRule(count=3).concurrent == 3 and NoWasteRule().concurrent == 1
+    assert NoWasteRule(count=1, concurrent=4).concurrent == 4
+
+
+def test_a_continuous_task_is_told_to_do_one_round(tmp_path):
+    e, _ = setup(tmp_path, ("video", {"repeat": "continuous"}), ("a", {}))
+    video, a = [e.scheduler._header(t, {"started": SAT}) for t in e.store.config.tasks]
+    assert "one complete round" in video and "round" not in a
+    assert describe(e.store.config.tasks[0]) == "no waste, continuously"
+
+
 async def test_a_running_task_holds_its_place(tmp_path):
     e, nw = setup(tmp_path, ("a", {}), ("b", {}))
     e.scheduler.running["x"] = e.scheduler.running[e.store.config.tasks[0].id] = SimpleNamespace(cancel=lambda: None)
@@ -154,7 +223,8 @@ async def test_one_subscription_on_two_machines_is_one_week(tmp_path):
 def test_no_waste_tasks_need_a_session():
     with pytest.raises(ValueError, match="session"):
         ScheduledTask(name="x", prompt="y", schedule="nowaste")
-    for bad in ({"keep": 96}, {"day": 7}, {"time": "24:00"}, {"every_minutes": 5}, {"count": 0}):
+    for bad in ({"keep": 96}, {"day": 7}, {"time": "24:00"}, {"every_minutes": 5}, {"count": 0},
+                {"concurrent": 0}, {"concurrent": 11}):
         with pytest.raises(ValueError):
             NoWasteRule(**bad)
 

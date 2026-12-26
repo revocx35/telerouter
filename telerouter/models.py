@@ -676,7 +676,8 @@ class ScheduledTask(BaseModel):
     model: str = ""
     # "nowaste": no clock, nowaste.py starts it when the subscription's week has enough left (sessions only)
     schedule: Literal["daily", "interval", "once", "cron", "nowaste"] = "daily"
-    repeat: Literal["always", "week", "once"] = "always"      # nowaste: in turn again and again, once a week, or once
+    # nowaste: in turn again and again, the next run as soon as the last one ended, once a week, or once
+    repeat: Literal["always", "continuous", "week", "once"] = "always"
     times: list[str] = Field(default_factory=lambda: ["09:00"], max_length=24)   # daily: HH:MM
     days: list[int] = Field(default_factory=list)            # daily: 0 = Monday; empty = every day
     every_minutes: int = Field(default=60, ge=5, le=60 * 24 * 31)
@@ -1239,7 +1240,16 @@ class NoWasteRule(BaseModel):
     day: int = Field(default=5, ge=0, le=6)                    # 0 = Monday
     time: str = "00:00"
     every_minutes: int = Field(default=60, ge=15, le=24 * 60)
-    count: int = Field(default=1, ge=1, le=5)                  # tasks started per round, and at most at once
+    count: int = Field(default=1, ge=1, le=5)                  # tasks started per round
+    concurrent: int = Field(default=1, ge=1, le=10)            # tasks running at the same time, continuous ones included
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_count(cls, data):
+        # before 0.49 `count` was also the most at once: keep that for rules saved without `concurrent`
+        if isinstance(data, dict) and "count" in data and "concurrent" not in data:
+            data = {**data, "concurrent": data["count"]}
+        return data
 
     @field_validator("time")
     @classmethod

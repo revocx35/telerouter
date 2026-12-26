@@ -383,11 +383,14 @@ It is off until you turn it on there.
 - Keys: `C`, `T`, `L` and `N` switch between Cost, Tokens, Limits and No waste.
 
 **No waste** runs tasks on usage that would otherwise expire. For each subscription, set the share of the week you want
-to keep (e.g. 20%), a start day and time (e.g. Saturday 00:00), an interval and how many tasks to start each time. Then
+to keep (e.g. 20%), a start day and time (e.g. Saturday 00:00), an interval, how many tasks to start each time and how many may run at the same time. Then
 add tasks you would not normally spend usage on. From the start until the week resets, the next tasks start at each
 interval while more than your share is left.
 
-- Tasks take turns. Each runs again and again, once a week, or once.
+- Tasks take turns. Each runs again and again, continuously, once a week, or once.
+- *Continuously* is for work that never runs out, such as "make a video and upload it to my channel": the next run starts
+  when the last one ends, without waiting for the interval. It pauses for 10 minutes or more after a failed run and
+  starts at most every 5 minutes. One task never runs twice at once; add a second task for that.
 - They run in sessions on a machine with Claude Code or Codex, not in your assistant's conversation, so it stays free.
 - telerouter reads the real limit before every round; without an answer nothing starts. It also waits while less than
   10% of the 5-hour session is left.

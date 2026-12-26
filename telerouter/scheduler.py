@@ -253,6 +253,9 @@ class Scheduler:
         at = dt.datetime.fromtimestamp(run["started"], ZoneInfo(t.timezone)).strftime("%Y-%m-%d %H:%M")
         text = (f"scheduled task \"{t.name}\" ({at}): an automatic run nobody is watching. Do the task, then "
                 f"end with a short summary of the result (telerouter keeps it)")
+        if t.schedule == "nowaste" and t.repeat == "continuous":
+            text += (". It is started again after you finish: do one complete round of it, not several, and don't "
+                     "redo what an earlier round already did")
         rules = _rules(t)
         return text + (". " + ". ".join(rules) if rules else "")
 

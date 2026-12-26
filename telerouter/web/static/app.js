@@ -1413,7 +1413,7 @@ function modelPicker(name, value) {
     set(list_, note_) { models = list_; note = note_ || ""; if (document.activeElement === input) render(); } };
 }
 
-const TASK_REPEAT = [["always", "Again and again, in turn"], ["week", "Once a week"], ["once", "Once, then turn it off"]];
+const TASK_REPEAT = [["always", "Again and again, in turn"], ["continuous", "Continuously: again as soon as it ends"], ["week", "Once a week"], ["once", "Once, then turn it off"]];
 
 // the task cards and their form; noWaste: only the Usage page's no waste tasks, which have no clock and run in sessions
 function taskBoard(noWaste) {
@@ -1520,7 +1520,7 @@ function taskBoard(noWaste) {
       el("div", { class: "form2" }, field("Name", inp("name", t.name, { placeholder: noWaste ? "e.g. tidy up the tests" : "e.g. morning mail summary" })), field("Where it runs", target)),
       field("What to do", el("textarea", { name: "prompt", rows: 5, placeholder: noWaste ? "e.g. Find untested code in this repo and write tests for it on a new branch." : "e.g. Check my mail and call me if anything is urgent." }, t.prompt)),
       agentBox, sessBox, newBox, ownBox,
-      noWaste ? field("How often", sel("repeat", t.repeat, TASK_REPEAT), "Tasks take turns: the one that waited longest starts first.") : [
+      noWaste ? field("How often", sel("repeat", t.repeat, TASK_REPEAT), "Tasks take turns: the one that waited longest starts first. A continuous task does not wait for the interval, e.g. \"make a video and upload it to my channel\". Give it its own session to let it remember earlier runs, and more minutes below than one run takes. After a failed run it pauses for 10 minutes or more. It repeats until you turn it off or your share is reached.") : [
         el("h3", {}, "When"),
         el("div", { class: "form2" }, field("Repeat", kind), field("Time zone", inp("timezone", t.timezone))),
         dailyBox, intervalBox, onceBox, cronBox],

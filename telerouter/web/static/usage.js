@@ -418,7 +418,7 @@ function uWasteState(a, rule, res) {
   const left = a.left === null ? "" : `${Math.round(a.left)}% of the week left. `;
   if (!rule.enabled) return left + "Off.";
   if (!a.tasks_on) return left + "No task is turned on.";
-  const next = a.next * 1000 > Date.now() ? `Next round ${at(a.next)}` : "Next round soon";
+  const next = !a.rounds ? "Continuous tasks repeat" : a.next * 1000 > Date.now() ? `Next round ${at(a.next)}` : "Next round soon";
   return (a.running.length ? `Running now: ${a.running.join(", ")}. ` : "") + left + ({
     unknown: "Waiting for the limits of this machine; nothing starts without them.",
     no_week: "This plan reports no weekly limit, so nothing starts.",
@@ -427,7 +427,7 @@ function uWasteState(a, rule, res) {
     reached: `Your ${rule.keep}% is reached: no more tasks until the week resets ${at(a.resets)}.`,
     session: `Less than ${res.session_min}% of the session is left: waiting for it to reset.`,
     done: `Every task had its turn, or its machine is not connected. The week resets ${at(a.resets)}.`,
-    active: `${next}, until ${rule.keep}% is left or the week resets ${at(a.resets)}.` }[a.state] || "");
+    active: `${next}${a.rounds && a.continuous ? "; continuous tasks repeat in between" : ""}, until ${rule.keep}% is left or the week resets ${at(a.resets)}.` }[a.state] || "");
 }
 function uWaste() {
   const board = taskBoard(true), rules = el("div", { class: "u-rules" }), lines = {};
@@ -450,11 +450,12 @@ function uWaste() {
         field("Start on", one("day", sel("", r.day, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d, i) => [i, d])))),
         field("At", one("time", el("input", { type: "time", value: r.time }))),
         field("Every (minutes)", one("every_minutes", num("", r.every_minutes, { min: 15, max: 1440 }))),
-        field("Tasks each time", one("count", num("", r.count, { min: 1, max: 5 })))));
+        field("Tasks each time", one("count", num("", r.count, { min: 1, max: 5 }))),
+        field("Most at the same time", one("concurrent", num("", r.concurrent, { min: 1, max: 10 })))));
   }
   async function save() {
     const d = formData(rules), out = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || res.rules.timezone };
-    for (const p of U_ORDER) out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"] };
+    for (const p of U_ORDER) out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"], concurrent: d[p + "_concurrent"] };
     await act(async () => { res = await api("PUT", "/api/usage/no-waste", out); }, "Saved");
     draw();
   }
@@ -466,7 +467,7 @@ function uWaste() {
     draw();
   }
   const box = el("div", { class: "u-waste" },
-    el("p", { class: "u-sub" }, "Tasks for usage that would otherwise expire. From the start day until the week resets, telerouter starts the next tasks at each interval while more than your share is left. It reads the real limit before every round. A task that is already running is finished, so it can go a little below your share."),
+    el("p", { class: "u-sub" }, "Tasks for usage that would otherwise expire. From the start day until the week resets, telerouter starts the next tasks at each interval while more than your share is left. Continuous tasks start again as soon as they end. It reads the real limit before every round. A task that is already running is finished, so it can go a little below your share."),
     rules, el("div", { class: "row" }, el("button", { class: "primary", onclick: save }, "Save settings")),
     el("div", { class: "u-between u-tasks" }, el("h2", {}, "Tasks"), el("button", { onclick: () => board.add() }, "New task")), board.list);
   return { box, load, ready: () => !!res };

@@ -2,7 +2,8 @@
 
 From a chosen weekday and time until the week resets, the next parked tasks start every so often while more than
 the share the owner wants to keep is left. Claude Code and Codex have their own rule: their weeks reset at different
-times. The tasks are `ScheduledTask`s with `schedule: "nowaste"`; the scheduler runs them and keeps their history,
+times. A continuous task does not wait for the interval: its next run starts when the last one ended and a place is
+free. The tasks are `ScheduledTask`s with `schedule: "nowaste"`; the scheduler runs them and keeps their history,
 this module only decides when. Nothing starts without a limit read in the last minute. A run that is going on is not
 stopped when the share is reached: that would leave half-finished work.
 """
@@ -30,6 +31,8 @@ KNOWN_S = 3600               # outside a round: read again after this long
 RETRY_S = 600                # after a round that could not start
 SESSION_MIN = 10             # % of the short session window that must be left, so the owner is not locked out
 WEEK_S = 7 * 86400
+GAP_S = 300                  # continuous: at least this between two starts, for runs that find nothing to do
+PAUSE_MAX_S = 7200           # continuous: failed runs in a row wait RETRY_S, then twice as long each time, up to this
 
 
 def period_start(resets: float, rule: NoWasteRule, tz: str) -> float:
@@ -86,9 +89,22 @@ class NoWaste:
                 a["sources"].append(source)
         return out
 
+    def _runs(self, t: ScheduledTask) -> list[dict]:
+        return [r for r in self.engine.scheduler.st(t.id)["runs"] if r.get("trigger") == "nowaste"]
+
     def _last(self, t: ScheduledTask) -> float:
-        runs = self.engine.scheduler.st(t.id)["runs"]
-        return max((r["started"] for r in runs if r.get("trigger") == "nowaste"), default=0.0)
+        return max((r["started"] for r in self._runs(t)), default=0.0)
+
+    def _again_at(self, t: ScheduledTask) -> float:
+        """When a continuous task may start again."""
+        runs, failed = self._runs(t), 0
+        for r in reversed(runs):
+            if r["status"] != "error":
+                break
+            failed += 1
+        if failed:
+            return (runs[-1]["ended"] or runs[-1]["started"]) + min(RETRY_S * 2 ** (failed - 1), PAUSE_MAX_S)
+        return self._last(t) + GAP_S if runs else 0.0
 
     def look(self, prov: str, account: dict, now: float) -> dict:
         """What the last reading says: {"state", "left", "session_left", "start", "resets", "next", "read", "running"}."""
@@ -115,7 +131,7 @@ class NoWaste:
         if out["resets"] <= now:                       # this reading is of the week before
             return out
         out["start"] = period_start(out["resets"], rule, self.cfg.timezone)
-        last = max(map(self._last, account["tasks"]), default=0.0)
+        last = max((self._last(t) for t in account["tasks"] if t.repeat != "continuous"), default=0.0)
         out["next"] = max(out["start"], last + rule.every_minutes * 60)
         if not rule.enabled:
             out["state"] = "off"
@@ -141,6 +157,24 @@ class NoWaste:
                 out.append(t)
         return sorted(out, key=self._last)             # stable: equal ones keep the list's order
 
+    def _picks(self, account: dict, s: dict, rule: NoWasteRule, now: float) -> list[ScheduledTask]:
+        """What to start now: up to `count` tasks when a round is due, continuous ones at any time, in free places."""
+        if s["start"] is None or now < s["start"]:
+            return []
+        free, turns, out = rule.concurrent - len(s["running"]), rule.count if now >= s["next"] else 0, []
+        for t in self._due(account["tasks"], s["resets"]):
+            if len(out) >= free:
+                break
+            if t.repeat == "continuous":
+                if now < self._again_at(t):
+                    continue
+            elif turns:
+                turns -= 1
+            else:
+                continue
+            out.append(t)
+        return out
+
     # -- rounds -------------------------------------------------------------------------------------------
     async def tick(self, now: float | None = None) -> None:
         async with self.lock:
@@ -155,24 +189,25 @@ class NoWaste:
             return
         rule = getattr(self.cfg, prov)
         s = self.look(prov, account, now)
-        free = rule.count - len(s["running"])
-        begins = s["start"] is not None and now >= s["next"] and free > 0
-        if now - s["read"] > (FRESH_S if begins else KNOWN_S) or (s["resets"] or now + 1) <= now:
+        picks = self._picks(account, s, rule, now)
+        if now - s["read"] > (FRESH_S if picks else KNOWN_S) or (s["resets"] or now + 1) <= now:
             await self.engine.usage.read_limits(True)
+            # rules and tasks may have changed meanwhile (that takes up to 90 s): use the current ones
+            ids, rule = {t.id for t in account["tasks"]}, getattr(self.cfg, prov)
+            account = account | {"tasks": [t for t in self.engine.store.config.tasks if t.id in ids
+                                           and t.schedule == "nowaste" and self._source(t, prov) in account["sources"]]}
             s = self.look(prov, account, now)
-            begins = s["start"] is not None and now >= s["next"] and free > 0
+            picks = self._picks(account, s, rule, now)
             if now - s["read"] > FRESH_S:              # the machine did not answer: never start blind
                 self.again[key] = now + RETRY_S
                 return
-        if not getattr(self.cfg, prov).enabled:        # turned off while the limits were read
+        if not rule.enabled:                           # turned off while the limits were read
             return
         if s["state"] != "active":
             wait = KNOWN_S if s["state"] in ("waiting", "reached") else RETRY_S
             self.again[key] = min(now + wait, s["start"]) if s["state"] == "waiting" else now + wait
             return
-        if not begins:
-            return
-        for t in self._due(account["tasks"], s["resets"])[:free]:
+        for t in picks:
             log.info("no waste: %s has %.0f%% of the week left (keep %d%%), starting %s", prov, s["left"], rule.keep, t.name)
             if t.repeat == "once":
                 t.enabled = False
@@ -183,6 +218,8 @@ class NoWaste:
     def info(self) -> dict:
         now, hosts = time.time(), self.engine.usage.hosts()
         return {"rules": self.cfg.model_dump(), "session_min": SESSION_MIN, "accounts": [
-            {"provider": prov, "machines": [hosts[s]["label"] for s in a["sources"] if s in hosts],
+            {"provider": prov, "continuous": any(t.enabled and t.repeat == "continuous" for t in a["tasks"]),
+             "rounds": any(t.enabled and t.repeat != "continuous" for t in a["tasks"]),
+             "machines": [hosts[s]["label"] for s in a["sources"] if s in hosts],
              "tasks_on": sum(t.enabled for t in a["tasks"]), **self.look(prov, a, now)}
             for prov in PROVIDERS for a in self.accounts(prov).values()]}
