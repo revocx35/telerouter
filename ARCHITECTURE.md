@@ -648,7 +648,7 @@ directory exclusions, network access and approvalPolicy never. Mismatch fails cl
 setting blocks further writable turns. Existing read-only sessions stay read-only. Hermes transfers use
 its normal command policy. ACP approval requests still receive no grant from an unattended job.
 
-`GET /v1/machines` adds `codex_workspace_write`, `supports_mcp_servers`, `models` (up to 24 suggestions) and `default_model`
+`GET /v1/machines` adds `codex_workspace_write`, `supports_mcp_servers`, `models` (all the agent offers: hundreds for Hermes, at most `MODELS_MAX`; Codex 24) and `default_model`
 (empty means CLI default unknown). Claude uses its static list, Codex and Hermes read local caches
 with a ten minute TTL. Discovery does not query model providers. Use `machine` ID and optional `model`.
 Tasks and follow-ups run through MachineRuntime.ask, timeout up to 24 hours. Native screen is the last

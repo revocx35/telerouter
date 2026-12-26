@@ -164,7 +164,7 @@ class ApiSessions:
                 except Exception:
                     pass  # optional suggestions must never block discovery
             out.append({"codex_workspace_write": m.agent_kind == "codex" and bool(m.api_codex_root),
-                        "supports_mcp_servers": True, "models": models[:24], "default_model": default,
+                        "supports_mcp_servers": True, "models": models, "default_model": default,
                         "id": m.id, "name": m.name, "agent_kind": m.agent_kind,
                         "state": rt.state if rt else "stopped", "reply_timeout": m.reply_timeout})
         return out

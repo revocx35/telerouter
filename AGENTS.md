@@ -495,11 +495,14 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Check the physical path and effective sandbox on both start and resume. Do not change voice, task or
   ordinary Codex permissions. Hermes' SSH account is its filesystem boundary.
 
-## Status (v0.47.0, 2026-12-25)
+## Status (v0.47.1, 2026-12-26)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.47.1 (2026-12-26): `GET /v1/machines` gives every model an agent offers instead of the first 24 (Hermes has hundreds, so
+apps such as Kopyo missed most of them). 506 tests pass.
 
 0.47.0 + client 0.20.0 (2026-12-25, owner: "add an t3 code thread tracking in telerouter smart screens ... same way as it
 shows for the telerouter agents that are working"): T3 Code threads in the activity pill (ARCHITECTURE §3.3), a checkbox per screen.

@@ -420,12 +420,13 @@ def test_job_tools_followups_and_close(env, kind):
     key, _ = token(["sessions"], "app")
     headers = auth(key)
     model = "provider:model" if kind == "hermes" else "model"
+    many = [f"provider:m{n}" for n in range(400)]           # Hermes offers hundreds: none may be cut off
     async def suggestions():
-        return [model], model
+        return [model, *many], model
     rt.api_models = suggestions
     machine = c.get("/v1/machines", headers=headers).json()["machines"][0]
     assert machine["supports_mcp_servers"] and machine["agent_kind"] == kind
-    assert machine["models"] == [model] and machine["default_model"] == model
+    assert machine["models"] == [model, *many] and machine["default_model"] == model
     body = {"prompt": "probe", "model": model, "mcp_servers": [
         {"name": "adm", "url": "https://example.org/mcp", "token": "private_value"}]}
     result = c.post("/v1/sessions", headers=headers, json=body)
