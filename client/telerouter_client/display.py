@@ -631,7 +631,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.20"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.21"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
