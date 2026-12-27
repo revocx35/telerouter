@@ -216,6 +216,19 @@ def test_price_of_caches_long_context_and_fast_mode():
     assert price(own, (10**6, 10**6, 10**6, 0, 10**6))[1] == pytest.approx([2, 0, 2, 4])
 
 
+def test_antigravity_effort_prices(tmp_path):
+    prices = Prices(tmp_path / "prices.json")
+    for base, suffix in (("gemini-4-neon", "-medium"), ("gemini-4-hydrogen", "-tiered-high"),
+                         ("gemini-helium", "-low"), ("claude-opus-5-5", "-high")):
+        prices.table[base] = model_rate(ENTRY)
+        assert prices.lookup(base + suffix) is prices.table[base]
+        assert not prices.unlisted(base + suffix)
+        prices.table[base + suffix] = model_rate(ENTRY)
+        assert prices.lookup(base + suffix) is prices.table[base + suffix]
+    assert prices.lookup("gemini-4-neon-preview-high") is None
+    assert prices.lookup("gemini-4-neon-high-extra") is None
+
+
 def test_price_table_keeps_only_the_supported_makers():
     t = compact({"claude-x": ENTRY, "openai/gpt-x": ENTRY | {"litellm_provider": "openai"},
                  "gemini/gemini-2.5-pro": ENTRY | {"litellm_provider": "gemini"},

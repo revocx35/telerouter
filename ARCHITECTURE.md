@@ -769,7 +769,8 @@ Token history and subscription limits of Claude Code, Codex and Antigravity, off
   several lines Claude Code writes per message merge with `max()`. Rows are kept 92 days, longer than the session files.
 * **Cost** is worked out when the page asks, so a new price applies to the past too. Rules (`price()`): cache reads,
   5-minute and 1-hour cache writes, Fast mode, long-context tiers; owner prices and model mappings win. LiteLLM's price
-  table keeps `anthropic`, `openai` and `gemini` entries. Checked against T3 Code on 24,000 real records: same tokens
+  table keeps `anthropic`, `openai` and `gemini` entries. For Gemini and Claude, an exact price wins over
+  removing a low, medium or high effort suffix (including tiered variants). Checked against T3 Code on 24,000 real records: same tokens
   and cost for every model.
 * **Limits**, only when someone opens the tab (5 min cache) or a connected smart display shows them (§3.3, every 10 min):
   `claude -p` with a `get_usage` control request (no hooks, settings, tools, MCP servers or saved session), `codex app-server`

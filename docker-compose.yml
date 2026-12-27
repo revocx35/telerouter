@@ -1,3 +1,4 @@
+# Usage resolves Antigravity effort variants from the cached price table automatically.
 # Configure No waste queues and quota reserves under Usage. Order persists in the data volume.
 # Set TELEROUTER_LEGACY_SETUP_LAN_ONLY=true in .env for pinned Android 0.1.x setup behind a login proxy.
 # Optional per-run and weekly task limits require Usage tracking. The ledger lives in /data/tasks.json.

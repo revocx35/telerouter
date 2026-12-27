@@ -112,6 +112,10 @@ class Prices:
 
     def lookup(self, model: str) -> dict | None:
         key = model.strip().lower().split("[", 1)[0].rsplit("/", 1)[-1]
+        # Antigravity appends an effort setting to the API model name.
+        # Prefer an exact price and never guess across model generations.
+        if key not in self.table and key.startswith(("gemini-", "claude-")):
+            key = re.sub(r"-(?:tiered-)?(?:low|medium|high)$", "", key)
         return None if key in NO_PRICE else self.table.get(key)
 
     def unlisted(self, model: str) -> bool:

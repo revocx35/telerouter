@@ -403,7 +403,8 @@ It is off until you turn it on there.
   the machine). The history starts with the session files still on the machine (Claude Code deletes its own after 30
   days by default) and is then kept by telerouter for 92 days.
 - **Cost** is an estimate: what the same tokens would cost at public API prices ([LiteLLM's
-  table](https://github.com/BerriAI/litellm), fetched daily), not what your subscription costs. Models without a known
+  table](https://github.com/BerriAI/litellm), fetched daily), not what your subscription costs. Antigravity effort variants use the base model’s rate when no exact rate exists.
+  Models without a known
   price say *Unpriced*; set your own under *All machines → Model prices*, or map one model to another.
 - Only token counts, model names, session ids and times are read into telerouter, never prompts or replies.
 - Limits are read when you open that tab and use none of your quota. Banked reset credits are shown, not

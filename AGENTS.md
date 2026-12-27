@@ -45,6 +45,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   Keep legacy LAN setup separate from the signed-in Android and watch enrollment paths.
   Share raw quota selection with No waste. Never extend the weekly cap or train the median on extended runs.
 
+- Keep Antigravity effort suffix handling in price lookup so history retains original model IDs.
 - No waste uses config task order within each subscription. Keep Antigravity Gemini and 3P rules
   separate, require explicit models and read both windows from the matching raw quota group.
   The Usage display filter must never change which quota a task spends.
