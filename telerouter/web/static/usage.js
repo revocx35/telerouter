@@ -10,7 +10,7 @@ const U_PROVIDERS = {
   antigravity: { label: "Antigravity", box: "0 0 24 24", icon: "M12 2C12.8 7.6 16.4 11.2 22 12C16.4 12.8 12.8 16.4 12 22C11.2 16.4 7.6 12.8 2 12C7.6 11.2 11.2 7.6 12 2Z" },
 };
 const U_ORDER = Object.keys(U_PROVIDERS);
-const U_WASTE_ORDER = ["codex", "claude"];
+const U_WASTE_ORDER = ["claude", "codex", "antigravity", "antigravity_3p"];
 const U_WINDOWS = [[1, "Past 24h"], [7, "7 days"], [30, "30 days"], [90, "90 days"]];
 const U_METRICS = [["cost", "Cost", "c"], ["tokens", "Tokens", "t"], ["limits", "Limits", "l"], ["waste", "No waste", "n"]];
 const U_ICONS = {
@@ -445,15 +445,16 @@ function uWaste() {
     const r = res.rules[p], one = (k, input) => { input.name = p + "_" + k; return input; };
     lines[p] = el("div", { class: "u-state", role: "status" });
     return el("section", { class: "u-rule" },
-      el("div", { class: "u-between" }, el("h2", { class: "u-who" }, uMark(p), p === "claude" ? "Claude" : U_PROVIDERS[p].label), chk(p + "_enabled", r.enabled, "On")),
-      lines[p],
+      el("div", { class: "u-between" }, el("h2", { class: "u-who" }, uMark(p === "antigravity_3p" ? "antigravity" : p), p === "antigravity_3p" ? "Antigravity 3P" : p === "claude" ? "Claude" : U_PROVIDERS[p].label), chk(p + "_enabled", r.enabled, "On")),
+      lines[p], board.queues[p],
+      el("details", { class: "u-settings" }, el("summary", {}, "Schedule & quota"),
       el("div", { class: "u-fields" },
         field("Keep at least (%)", one("keep", num("", r.keep, { min: 0, max: 95 }))),
         field("Start on", one("day", sel("", r.day, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d, i) => [i, d])))),
         field("At", one("time", el("input", { type: "time", value: r.time }))),
         field("Every (minutes)", one("every_minutes", num("", r.every_minutes, { min: 15, max: 1440 }))),
         field("Tasks each time", one("count", num("", r.count, { min: 1, max: 5 }))),
-        field("Most at the same time", one("concurrent", num("", r.concurrent, { min: 1, max: 10 })))));
+        field("Most at the same time", one("concurrent", num("", r.concurrent, { min: 1, max: 10 }))))));
   }
   async function save() {
     const d = formData(rules), out = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || res.rules.timezone };
@@ -469,9 +470,10 @@ function uWaste() {
     draw();
   }
   const box = el("div", { class: "u-waste" },
-    el("p", { class: "u-sub" }, "Tasks for usage that would otherwise expire. From the start day until the week resets, telerouter starts the next tasks at each interval while more than your share is left. Continuous tasks start again as soon as they end. It reads the real limit before every round. A task that is already running is finished, so it can go a little below your share."),
-    rules, el("div", { class: "row" }, el("button", { class: "primary", onclick: save }, "Save settings")),
-    el("div", { class: "u-between u-tasks" }, el("h2", {}, "Tasks"), el("button", { onclick: () => board.add() }, "New task")), board.list);
+    el("div", { class: "u-between" },
+      el("p", { class: "u-sub" }, "The first eligible task runs next. Persistent tasks rejoin at the end. Arrows save the order immediately."),
+      el("button", { class: "primary", onclick: save }, "Save settings")),
+    rules, board.list);
   return { box, load, ready: () => !!res };
 }
 

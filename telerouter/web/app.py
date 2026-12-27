@@ -1153,8 +1153,8 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             return
         if not store.machine(t.machine_id):
             raise HTTPException(422, "pick the machine its sessions start on")
-        if t.schedule == "nowaste" and store.machine(t.machine_id).agent_kind not in ("claude", "codex"):
-            raise HTTPException(422, "a no waste task needs a machine that runs Claude Code or Codex")
+        if t.schedule == "nowaste" and not engine.no_waste.queue(t):
+            raise HTTPException(422, "Choose Claude, Codex or Antigravity with an explicit Gemini, Claude or GPT model")
         if t.target == "task_session":
             for x in cfg.tasks:
                 if x.id != t.id and x.target == "task_session" and x.machine_id == t.machine_id \
@@ -1164,7 +1164,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     def task_out(t: ScheduledTask) -> dict:
         rt = engine.machine_rts.get(t.machine_id)
         managed = getattr(rt, "managed", {}).get(t.tmux_name)
-        return {**t.model_dump(), "tmux_name": t.tmux_name, **engine.scheduler.info(t),
+        return {**t.model_dump(), "queue": engine.no_waste.queue(t), "tmux_name": t.tmux_name, **engine.scheduler.info(t),
                 "native_context": bool(managed and managed.get("sid") and t.target == "task_session")}
 
     @app.get("/api/tasks")
@@ -1176,6 +1176,18 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
                               "new_session_model": m.new_session_model,
                               "new_session_permission_mode": m.new_session_permission_mode} for m in cfg.machines],
                 "timezone": cfg.quiet.timezone}
+
+    @app.put("/api/usage/no-waste/{provider}/order")
+    async def order_queue(provider: str, ids: list[str]):
+        slots = [i for i, t in enumerate(cfg.tasks) if engine.no_waste.queue(t) == provider]
+        by_id = {cfg.tasks[i].id: cfg.tasks[i] for i in slots}
+        if not slots or len(ids) != len(slots) or set(ids) != by_id.keys():
+            raise HTTPException(409, "The queue changed. Refresh and try again.")
+        for i, tid in zip(slots, ids):
+            cfg.tasks[i] = by_id[tid]
+        store.save()
+        engine.no_waste.changed()
+        return {"ok": True}
 
     @app.post("/api/tasks")
     async def create_task(payload: dict):
@@ -1296,6 +1308,10 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         t = find(cfg.tasks, tid)
         try:
             run = engine.scheduler.run_now(t)
+            if t.schedule == "nowaste" and t.repeat == "once":
+                t.enabled = False
+                store.save()
+                engine.no_waste.changed()
         except AgentError as e:
             raise HTTPException(409, str(e)) from e
         return {"run": run}
@@ -2526,7 +2542,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         store.save()
         engine.no_waste.changed()
         log.info("no waste tasks: %s", ", ".join(
-            f"{p} keep {r.keep}%" if r.enabled else f"{p} off" for p, r in (("claude", body.claude), ("codex", body.codex))))
+            f"{p} keep {r.keep}%" if r.enabled else f"{p} off" for p, r in body if p != "timezone"))
         return engine.no_waste.info()
 
     # -- static UI ---------------------------------------------------------------------------------------------------

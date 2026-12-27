@@ -429,7 +429,7 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .u-prices { display: grid; gap: 12px; margin-bottom: 14px; } .u-prices table { min-width: 700px; } .u-prices th { text-transform: none; letter-spacing: 0; padding: 6px; } .u-prices td { padding: 5px; }
 .u-prices td:nth-child(-n+2) { width: 23%; } .u-prices td input[type=text] { min-width: 0; } .u-prices input[readonly] { background: none; border-color: transparent; } .u-prices input:disabled { opacity: .4; }
 .u-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.u-waste { display: flex; flex-direction: column; gap: 18px; } .u-waste > .u-sub { font-size: 13px; max-width: 760px; }
+.u-waste { display: flex; flex-direction: column; gap: 18px; } .u-waste .u-sub { font-size: 13px; max-width: 760px; }
 .u-rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
 .u-rule { padding: 16px; border: 1px solid var(--line); border-radius: 11px; min-width: 0; } .u-rule .u-between { align-items: center; } .u-rule label.chk { margin: 0; }
 .u-state { margin: 8px 0 4px; font-size: 13px; color: var(--muted); min-height: 38px; } .u-state p + p { margin-top: 6px; }
@@ -456,3 +456,15 @@ button:hover, a.button:hover { border-color:var(--accent) }
 }
 @media (prefers-reduced-motion: reduce) { .u-icon.spin .u-ic, .u-loading div { animation: none; } }
 .u-limit-head .u-sub .u-ic { width: 11px; height: 11px; vertical-align: -1px; }
+
+.u-waste .u-rules { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; }
+.u-queue { display: grid; gap: 10px; margin: 12px 0; }
+.u-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.u-entry details { display: contents; }
+.u-entry details::details-content { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+.u-entry summary { overflow-wrap: anywhere; }
+.u-entry summary .hint { display: block; margin: 3px 0 0; }
+.u-entry .card { grid-column: 1 / -1; grid-row: 2; overflow: auto; margin: 0; }
+.u-entry button { min-width: 36px; min-height: 36px; }
+.u-rule summary { cursor: pointer; }
+.u-settings { border-top: 1px solid var(--line); padding-top: 12px; font-size: 14px; }

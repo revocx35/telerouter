@@ -1263,6 +1263,8 @@ class NoWasteSettings(BaseModel):
     timezone: str = Field(default_factory=lambda: os.environ.get("TZ") or "UTC")
     claude: NoWasteRule = Field(default_factory=NoWasteRule)
     codex: NoWasteRule = Field(default_factory=NoWasteRule)
+    antigravity: NoWasteRule = Field(default_factory=NoWasteRule)
+    antigravity_3p: NoWasteRule = Field(default_factory=NoWasteRule)
 
     @field_validator("timezone")
     @classmethod

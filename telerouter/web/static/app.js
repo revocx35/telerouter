@@ -1374,7 +1374,7 @@ function modelMatches(models, query) {
 }
 
 // A text box with a list of models under it: shows them all on focus, narrows them while typing; any name can be typed.
-function modelPicker(name, value) {
+function modelPicker(name, value, allowDefault = true) {
   const input = inp(name, value, { autocomplete: "off", spellcheck: "false", maxlength: 80, role: "combobox", "aria-autocomplete": "list" });
   const list = el("div", { class: "combo-list hidden", role: "listbox" });
   let models = [], note = "", items = [], active = -1;
@@ -1390,7 +1390,7 @@ function modelPicker(name, value) {
       return el("div", { class: "combo-item", role: "option", onmousedown: e => { e.preventDefault(); pick(m); } }, p ? el("span", { class: "muted" }, p + " · ") : "", n); };
     items = [];
     const kids = [];
-    if (!input.value.trim()) { const d = el("div", { class: "combo-item", role: "option", onmousedown: e => { e.preventDefault(); pick(""); } }, el("span", { class: "muted" }, "default (leave empty)")); kids.push(d); items.push(d); }
+    if (allowDefault && !input.value.trim()) { const d = el("div", { class: "combo-item", role: "option", onmousedown: e => { e.preventDefault(); pick(""); } }, el("span", { class: "muted" }, "default (leave empty)")); kids.push(d); items.push(d); }
     const shown = found.slice(0, MODEL_SHOWN).map(row);
     items.push(...shown); kids.push(...shown);
     const head = note || (input.value.trim() ? `${found.length} of ${models.length} models match` : `${models.length} models · type to narrow`);
@@ -1413,7 +1413,7 @@ function modelPicker(name, value) {
     set(list_, note_) { models = list_; note = note_ || ""; if (document.activeElement === input) render(); } };
 }
 
-const TASK_REPEAT = [["always", "Again and again, in turn"], ["continuous", "Continuously: again as soon as it ends"], ["week", "Once a week"], ["once", "Once, then turn it off"]];
+const TASK_REPEAT = [["always", "Persistent · each turn"], ["continuous", "Persistent · continuous"], ["week", "Persistent · weekly"], ["once", "One-time"]];
 
 // the task cards and their form; noWaste: only the Usage page's no waste tasks, which have no clock and run in sessions
 function taskBoard(noWaste) {
@@ -1424,9 +1424,41 @@ function taskBoard(noWaste) {
     data = await api("GET", "/api/tasks");
     const mine = data.tasks.filter(t => (t.schedule === "nowaste") === noWaste);
     other = data.tasks.length - mine.length;
-    if (noWaste) data.machines = data.machines.filter(m => m.agent_kind === "claude" || m.agent_kind === "codex");
-    list.replaceChildren(...(mine.length ? mine.map(taskCard) : [el("div", { class: "card" }, el("p", { class: "hint" }, noWaste ? "No tasks yet. Add things you would not normally spend usage on." : "No scheduled task yet."))]),
-      !noWaste && other ? el("p", { class: "hint" }, `${other} no waste task${other > 1 ? "s are" : " is"} on the `, el("a", { href: "#/usage" }, "Usage page"), ".") : "");
+    if (noWaste) {
+      for (const [provider, box] of Object.entries(queues)) {
+        const tasks = mine.filter(t => t.queue === provider);
+        const machines = machinesFor(provider);
+        box.replaceChildren(
+          el("div", { class: "row" }, ...[["once", "+ One-time"], ["always", "+ Persistent"]].map(([repeat, label]) =>
+            el("button", { disabled: !machines.length, onclick: () => taskForm(null, provider, repeat) }, label))),
+          !machines.length ? el("p", { class: "hint" }, "Add a matching machine in Agents & machines to create tasks.") :
+            !tasks.length ? el("p", { class: "hint" }, "No tasks queued.") : "",
+          ...tasks.map(queueRow));
+      }
+      list.replaceChildren(...mine.filter(t => !t.queue).map(taskCard));
+      return;
+    }
+    list.replaceChildren(...(mine.length ? mine.map(taskCard) : [el("div", { class: "card" }, "No scheduled task yet.")]),
+      other ? el("p", { class: "hint" }, `${other} no waste task${other > 1 ? "s are" : " is"} on the `, el("a", { href: "#/usage" }, "Usage page"), ".") : "");
+  }
+  const queues = {};
+  if (noWaste) for (const p of U_WASTE_ORDER) queues[p] = el("div", { class: "u-queue" });
+  const machinesFor = provider => data.machines.filter(m => m.agent_kind === (provider === "antigravity_3p" ? "antigravity" : provider));
+  function queueRow(t, index, tasks) {
+    const move = (delta, label, icon) => el("button", {
+      disabled: !tasks[index + delta], "aria-label": `Move ${t.name} ${label}`, title: "Move " + label,
+      onclick: async () => {
+        const ids = tasks.map(x => x.id);
+        ids.splice(index + delta, 0, ...ids.splice(index, 1));
+        await act(() => api("PUT", `/api/usage/no-waste/${t.queue}/order`, ids));
+        await load();
+      }
+    }, icon);
+    const state = t.running ? "Running" : !t.enabled ? "Off" : t.runs[0]?.status;
+    return el("div", { class: "u-entry" }, el("span", { class: "muted" }, index + 1),
+      el("details", {}, el("summary", {}, el("strong", {}, t.name),
+        el("span", { class: "hint" }, TASK_REPEAT.find(([k]) => k === t.repeat)[1], state ? " · " + state : "")), taskCard(t)),
+      move(-1, "up", "↑"), move(1, "down", "↓"));
   }
   function taskCard(t) {
     const status = t.running ? "thinking" : t.enabled ? "ready" : "disabled";
@@ -1463,21 +1495,24 @@ function taskBoard(noWaste) {
             r.messaged !== undefined ? el("div", { class: "muted" }, r.messaged ? `sent to Telegram (${r.messaged} chat${r.messaged > 1 ? "s" : ""})` : "no Telegram chat online; kept on the Messages page") : "",
             r.messaged_error ? el("div", { class: "muted" }, `Telegram message failed: ${r.messaged_error}`) : "")))) : null);
   }
-  function taskForm(t) {
+  function taskForm(t, provider = t?.queue, repeat = "always") {
+    const machines = noWaste && provider ? machinesFor(provider) : data.machines;
+    const ag = provider?.startsWith("antigravity");
+    const matches = model => (provider === "antigravity_3p" ? /^(claude|gpt)/i : /^gemini/i).test(model.trim().split("/").pop());
     const isNew = !t;
-    t = t || { name: "", prompt: "", enabled: true, target: "agent", agent_id: "", machine_id: (data.machines[0] || {}).id || "", folder: "~",
+    t = t || { name: "", prompt: "", enabled: true, target: "agent", agent_id: "", machine_id: (machines[0] || {}).id || "", folder: "~",
       session_name: "", keep_sessions: 3, context_limit_k: 300, model: "", schedule: "daily", times: ["09:00"], days: [], every_minutes: 60, at: "", cron: "",
-      timezone: data.timezone, timeout_minutes: 60, calls: "agent", messages: "agent", repeat: "always",
+      timezone: data.timezone, timeout_minutes: 60, calls: "agent", messages: "agent", repeat,
       ...(noWaste ? { target: "new_session", schedule: "nowaste", calls: "task", messages: "task" } : {}) };
     const box = (...kids) => el("div", {}, ...kids);
     const agentBox = box(data.agents.length > 1 ? field("Agent", sel("agent_id", t.agent_id || data.default_agent_id, data.agents.map(a => [a.id, a.name]))) : "",
       el("p", { class: "hint" }, "Typed into the agent's ongoing conversation: it remembers earlier runs and everything else you talked about. While a run is going on, voice requests to it get \"busy with the scheduled task\". It runs on the agent's own model (Agents & machines); to pick a model for a task, run it in a session."));
     const machineHint = el("p", { class: "hint" });
-    const picker = modelPicker("model", t.model || "");
+    const picker = modelPicker("model", t.model || "", !ag);
     const modelCache = {};
     const modelHint = el("span");
     const sessBox = box(el("div", { class: "form2" },
-      field("Machine", sel("machine_id", t.machine_id, data.machines.map(m => [m.id, m.name]))),
+      field("Machine", sel("machine_id", t.machine_id, machines.map(m => [m.id, m.name]))),
       field("Folder", inp("folder", t.folder), "Created if missing."),
       field("Model", picker.el, modelHint)), machineHint);
     const newBox = box(field("Keep the sessions of the last … runs", num("keep_sessions", t.keep_sessions, { min: 1, max: 20 }), "Each run starts a fresh session (<name>-MMDD-HHMM); older ones are closed."));
@@ -1498,7 +1533,7 @@ function taskBoard(noWaste) {
       picker.set([], "loading the models…");
       try {
         const r = await api("GET", `/api/machines/${m.id}/models`);
-        modelCache[m.id] = { models: r.models, note: r.complete ? "" : `${KIND_LABEL[m.agent_kind] || m.agent_kind} model list could not be read (machine offline?): type a name` };
+        modelCache[m.id] = { models: ag ? r.models.filter(matches) : r.models, note: r.complete ? "" : `${KIND_LABEL[m.agent_kind] || m.agent_kind} model list could not be read (machine offline?): type a name` };
       } catch (e) { modelCache[m.id] = { models: [], note: "could not load the models: type a name" }; }
       if ($("[name=machine_id]", sessBox).value === m.id) picker.set(modelCache[m.id].models, modelCache[m.id].note);
     }
@@ -1510,33 +1545,36 @@ function taskBoard(noWaste) {
       const m = data.machines.find(x => x.id === $("[name=machine_id]", sessBox).value);
       const hermes = m && m.agent_kind === "hermes";
       const agy = m && m.agent_kind === "antigravity";
-      picker.input.placeholder = m?.agent_kind === "codex" ? "Codex default" : hermes ? "Hermes' default" : agy ? `machine default (${(m && m.new_session_model) || "Antigravity default"})` : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
-      modelHint.textContent = m?.agent_kind === "codex" ? "Enter a Codex model or leave blank." : hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
+      picker.input.placeholder = ag ? (provider === "antigravity_3p" ? "Claude or GPT model" : "Gemini model") : m?.agent_kind === "codex" ? "Codex default" : hermes ? "Hermes' default" : agy ? `machine default (${(m && m.new_session_model) || "Antigravity default"})` : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
+      modelHint.textContent = ag ? "Select a model for this quota. A model ID is required." : m?.agent_kind === "codex" ? "Enter a Codex model or leave blank." : hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
         : agy ? "Click to see available Antigravity models, or type a model id. Empty = the machine's default."
         : "Click to see all models, or type part of a name (e.g. \"opus 5\"). Empty = the machine's model for new sessions. A kept session restarts on the new model and resumes its conversation.";
       if (m) loadModels(m);
       machineHint.textContent = m ? `Sessions run ${KIND_LABEL[m.agent_kind]} as the machine's SSH user, with its settings for new sessions (model ${m.new_session_model || "default"} unless the task picks one, permission mode ${m.new_session_permission_mode}; edit them under Agents & machines). Nobody can answer a permission prompt during a run, so use a mode that doesn't ask.${m.agent_kind === "hermes" ? " Hermes shows its context size only in panes at least 76 columns wide." : ""}` : "Add a machine under Agents & machines first.";
       for (const [v, b] of [["daily", dailyBox], ["interval", intervalBox], ["once", onceBox], ["cron", cronBox]]) b.classList.toggle("hidden", kind.value !== v);
     }
+    const advanced = (...children) => noWaste
+      ? el("details", {}, el("summary", {}, "Timeout, calls and messages"), ...children) : children;
     const f = el("div", {},
       el("div", { class: "form2" }, field("Name", inp("name", t.name, { placeholder: noWaste ? "e.g. tidy up the tests" : "e.g. morning mail summary" })), field("Where it runs", target)),
       field("What to do", el("textarea", { name: "prompt", rows: 5, placeholder: noWaste ? "e.g. Find untested code in this repo and write tests for it on a new branch." : "e.g. Check my mail and call me if anything is urgent." }, t.prompt)),
       agentBox, sessBox, newBox, ownBox,
-      noWaste ? field("How often", sel("repeat", t.repeat, TASK_REPEAT), "Tasks take turns: the one that waited longest starts first. A continuous task does not wait for the interval, e.g. \"make a video and upload it to my channel\". Give it its own session to let it remember earlier runs, and more minutes below than one run takes. After a failed run it pauses for 10 minutes or more. It repeats until you turn it off or your share is reached.") : [
+      noWaste ? field("How often", sel("repeat", t.repeat, TASK_REPEAT), "One-time switches off at start. Persistent tasks return to the back of the queue. Continuous tasks can repeat between rounds.") : [
         el("h3", {}, "When"),
         el("div", { class: "form2" }, field("Repeat", kind), field("Time zone", inp("timezone", t.timezone))),
         dailyBox, intervalBox, onceBox, cronBox],
-      el("div", { class: "form2" }, field("Stop waiting after (minutes)", num("timeout_minutes", t.timeout_minutes, { min: 1 })),
+      advanced(el("div", { class: "form2" }, field("Stop waiting after (minutes)", num("timeout_minutes", t.timeout_minutes, { min: 1 })),
         field("Calls about a run", sel("calls", t.calls, [["agent", "The agent's own rules decide"], ["task", "Only if the task asks for it"]]),
           "With its own rules, an agent that is told to call you when a scheduled check is done (e.g. in your CLAUDE.md) phones you after every run."),
         field("Telegram messages about a run", sel("messages", t.messages, [["agent", "The agent's own rules decide"], ["task", "Only if the task asks for it"], ["always", "Always send the result"]]),
-          "Messages go to your paired Telegram chats (Integrations → Telegram). The agent sends them with send_message, which a session on a machine has only if its MCP token has the messaging scope. \"Always\" needs no token: telerouter sends the run's summary, or why it failed, itself.")),
+          "Messages go to your paired Telegram chats (Integrations → Telegram). The agent sends them with send_message, which a session on a machine has only if its MCP token has the messaging scope. \"Always\" needs no token: telerouter sends the run's summary, or why it failed, itself."))),
       el("div", { class: "row" }, chk("enabled", t.enabled, "On")));
     target.addEventListener("change", sync); kind.addEventListener("change", sync);
     $("[name=machine_id]", sessBox).addEventListener("change", sync);
     sync();
-    modal(isNew ? (noWaste ? "New no waste task" : "New scheduled task") : `Edit ${t.name}`, f, close => [el("button", { class: "primary", onclick: async () => {
+    modal(isNew ? (noWaste ? repeat === "once" ? "New one-time task" : "New persistent task" : "New scheduled task") : `Edit ${t.name}`, f, close => [el("button", { class: "primary", onclick: async () => {
       const d = formData(f);
+      if (ag && !matches(d.model)) return toast("Choose a model that matches this quota.", true);
       if (noWaste) d.schedule = "nowaste";
       else {
         d.days = DAYS.map((_, i) => d[`day${i}`] ? i : -1).filter(i => i >= 0);
@@ -1547,7 +1585,7 @@ function taskBoard(noWaste) {
       close(); load();
     } }, "Save")]);
   }
-  return { list, load, add: () => taskForm(null), idle: () => !list.querySelector("details[open]") };
+  return { list, queues, load, add: () => taskForm(null), idle: () => ![list, ...Object.values(queues)].some(x => x.querySelector("details[open]")) };
 }
 
 async function tasksPage(main) {

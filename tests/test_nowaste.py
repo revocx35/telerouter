@@ -238,12 +238,48 @@ def test_api(c):  # noqa: F811
     assert c.put(url, json=body, headers=h).json()["rules"]["claude"]["keep"] == 30
     assert c.put(url, json={"timezone": "Mars/Base"}, headers=h).status_code == 422
     kinds = {k: c.post("/api/machines", json={"name": k, "host": "192.0.2.1", "username": "root", "agent_kind": k},
-                       headers=h).json()["id"] for k in ("claude", "hermes")}
+                       headers=h).json()["id"] for k in ("claude", "hermes", "antigravity")}
     task = {"name": "Tidy", "prompt": "y", "schedule": "nowaste", "target": "new_session"}
     assert c.post("/api/tasks", json={**task, "machine_id": kinds["hermes"]}, headers=h).status_code == 422
     t = c.post("/api/tasks", json={**task, "machine_id": kinds["claude"], "repeat": "week"}, headers=h).json()
     assert t["next"] is None and t["schedule_text"] == "no waste, once a week"
     a = c.get(url).json()["accounts"]
     assert [(x["provider"], x["state"], x["tasks_on"]) for x in a] == [("claude", "unknown", 1)]
+    ag = {**task, "machine_id": kinds["antigravity"]}
+    assert c.post("/api/tasks", json=ag, headers=h).status_code == 422
+    def add(model):
+        return c.post("/api/tasks", json={**ag, "model": model}, headers=h).json()
+    x, y, z = add("claude-sonnet"), add("gemini-test"), add("gpt-test")
+    assert [v["queue"] for v in (x, y, z)] == ["antigravity_3p", "antigravity", "antigravity_3p"]
+    order = url + "/antigravity_3p/order"
+    assert c.put(order, json=[x["id"], y["id"]], headers=h).status_code == 409
+    assert c.put(order, json=[z["id"], x["id"]], headers=h).status_code == 200
+    assert [r["id"] for r in c.get("/api/tasks").json()["tasks"]] == [v["id"] for v in (t, z, y, x)]
     c.cookies.clear()
     assert c.put(url, json=body, headers=h).status_code == 401
+
+
+async def test_antigravity_quotas_are_independent(tmp_path):
+    e, nw = setup(tmp_path, ("gem", {"model": "gemini-test"}), ("third", {"model": "claude-test"}))
+    e.store.config.machines[0].agent_kind = "antigravity"
+    nw.cfg.antigravity.enabled = nw.cfg.antigravity_3p.enabled = True
+    e.store.config.usage.antigravity_gemini_only = True
+    key = ("u@h:22", "antigravity")
+    windows = [{"group": group, "id": prefix + "-" + kind, "kind": kind, "used": 0, "resets_at": RESET * 1000}
+               for group, prefix in (("gemini", "gemini"), ("other", "3p")) for kind in ("weekly", "session")]
+    e.usage.limits[key] = {"windows": windows, "error": "", "email": ""}
+    e.usage.read_at[key] = SAT
+    windows[0]["used"] = 99
+    assert await tick(e, nw, SAT + 10) == ["third"]
+    windows[0]["used"], windows[3]["used"] = 0, 95
+    e.usage.read_at[key] = SAT + 3700
+    assert await tick(e, nw, SAT + 3700) == ["gem"]
+
+
+async def test_saved_order_overrides_previous_runs(tmp_path):
+    e, nw = setup(tmp_path, ("a", {}), ("b", {"repeat": "once"}))
+    assert await tick(e, nw, SAT + 60) == ["a"]
+    assert [t.name for t in e.store.config.tasks] == ["b", "a"]
+    e.store.config.tasks.reverse()
+    assert await tick(e, nw, SAT + 3700) == ["a"]
+    assert await tick(e, nw, SAT + 7400) == ["b"]

@@ -1,7 +1,7 @@
 """No waste tasks: spend what is left of a weekly subscription limit on tasks the owner parked for it.
 
 From a chosen weekday and time until the week resets, the next parked tasks start every so often while more than
-the share the owner wants to keep is left. Claude Code and Codex have their own rule: their weeks reset at different
+the share the owner wants to keep is left. Each quota has its own rule: their weeks reset at different
 times. A continuous task does not wait for the interval: its next run starts when the last one ended and a place is
 free. The tasks are `ScheduledTask`s with `schedule: "nowaste"`; the scheduler runs them and keeps their history,
 this module only decides when. Nothing starts without a limit read in the last minute. A run that is going on is not
@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("telerouter.nowaste")
 
-PROVIDERS = ("codex", "claude")
+AG_GROUPS = {"antigravity": "gemini", "antigravity_3p": "other"}
+PROVIDERS = ("claude", "codex", *AG_GROUPS)
 TICK_S = 30
 FRESH_S = 60                 # a round starts only on limits this new
 KNOWN_S = 3600               # outside a round: read again after this long
@@ -72,17 +73,31 @@ class NoWaste:
                     log.exception("no waste tick failed")
 
     # -- accounts -----------------------------------------------------------------------------------------
+    def queue(self, t: ScheduledTask) -> str | None:
+        m = self.engine.store.machine(t.machine_id)
+        if t.schedule != "nowaste" or not m:
+            return None
+        if m.agent_kind == "antigravity":
+            model = t.model.lower().rsplit("/", 1)[-1]
+            if model.startswith("gemini"):
+                return "antigravity"
+            if model.startswith(("claude", "gpt")):
+                return "antigravity_3p"
+            return None
+        return m.agent_kind if m.agent_kind in PROVIDERS else None
+
     def _source(self, t: ScheduledTask, prov: str) -> str | None:
         m = self.engine.store.machine(t.machine_id)
-        return f"{m.username}@{m.host}:{m.port}" if m and m.enabled and m.agent_kind == prov else None
+        return f"{m.username}@{m.host}:{m.port}" if m and m.enabled and self.queue(t) == prov else None
 
     def accounts(self, prov: str) -> dict[tuple, dict]:
         """The no waste tasks per subscription: one account signed in on two machines has one week."""
+        probe = "antigravity" if prov in AG_GROUPS else prov
         limits, out = self.engine.usage.limits, {}
         for t in self.engine.store.config.tasks:
             if t.schedule != "nowaste" or not (source := self._source(t, prov)):
                 continue
-            email = (limits.get((source, prov)) or {}).get("email", "").lower()
+            email = (limits.get((source, probe)) or {}).get("email", "").lower()
             a = out.setdefault((prov, email or source), {"sources": [], "tasks": []})
             a["tasks"].append(t)
             if source not in a["sources"]:
@@ -112,15 +127,25 @@ class NoWaste:
         running = [t for t in account["tasks"] if t.id in self.engine.scheduler.running]
         out = {"state": "unknown", "left": None, "session_left": None, "start": None, "resets": None, "next": None,
                "read": 0.0, "running": [t.name for t in running]}
+        probe = "antigravity" if prov in AG_GROUPS else prov
         for source in account["sources"]:
-            info, read = usage.limits.get((source, prov)), usage.read_at.get((source, prov), 0.0)
+            info, read = usage.limits.get((source, probe)), usage.read_at.get((source, probe), 0.0)
             if not info or info["error"] or read <= out["read"]:
                 continue
-            week = next((w for w in info["windows"] if w["id"] in ("seven_day", "weekly")), None)
+            windows = info["windows"]
+            if prov in AG_GROUPS:
+                windows = [w for w in windows if w.get("group") == AG_GROUPS[prov]
+                           and (prov != "antigravity_3p" or w["id"].startswith("3p-"))]
+                week = next((w for w in windows if w["kind"] == "weekly"), None)
+            else:
+                week = next((w for w in windows if w["id"] in ("seven_day", "weekly")), None)
             if not week:
-                out.update(state="no_week", read=read)
+                out.update(state="no_week", read=read, left=None, resets=None, session_left=None)
                 continue
-            session = next((w for w in info["windows"] if w["kind"] == "session"), None)
+            session = next((w for w in windows if w["kind"] == "session"), None)
+            if prov in AG_GROUPS and not session:
+                out.update(read=read, state="unknown", left=None, resets=None, session_left=None)
+                continue
             out.update(read=read, left=100 - week["used"], state="unknown",
                        session_left=100 - session["used"] if session else None,
                        resets=week["resets_at"] / 1000 if week["resets_at"] else None)
@@ -148,14 +173,14 @@ class NoWaste:
         return out
 
     def _due(self, tasks: list[ScheduledTask], resets: float) -> list[ScheduledTask]:
-        """Tasks that may start now, the one that waited longest first."""
+        """Tasks that may start now, in saved queue order."""
         e, out = self.engine, []
         for t in tasks:
             rt = e.machine_rts.get(t.machine_id)
             if (t.enabled and t.id not in e.scheduler.running and rt and rt.state == "ready"
                     and not (t.repeat == "week" and self._last(t) >= resets - WEEK_S)):
                 out.append(t)
-        return sorted(out, key=self._last)             # stable: equal ones keep the list's order
+        return out
 
     def _picks(self, account: dict, s: dict, rule: NoWasteRule, now: float) -> list[ScheduledTask]:
         """What to start now: up to `count` tasks when a round is due, continuous ones at any time, in free places."""
@@ -212,6 +237,16 @@ class NoWaste:
             if t.repeat == "once":
                 t.enabled = False
                 self.engine.store.save()
+            else:
+                # Rotate within this account only. Keep other queues and clock tasks in place.
+                tasks = self.engine.store.config.tasks
+                ids = {x.id for x in account["tasks"] if x.enabled}
+                slots = [i for i, x in enumerate(tasks) if x.id in ids]
+                if slots and tasks[slots[-1]] is not t:
+                    rest = [tasks[i] for i in slots if tasks[i] is not t]
+                    for i, x in zip(slots, [*rest, t]):
+                        tasks[i] = x
+                    self.engine.store.save()
             self.engine.scheduler.run_now(t, "nowaste")
 
     # -- UI -----------------------------------------------------------------------------------------------

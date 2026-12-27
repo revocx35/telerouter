@@ -40,6 +40,10 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 
 ## Conventions
 
+- No waste uses config task order within each subscription. Keep Antigravity Gemini and 3P rules
+  separate, require explicit models and read both windows from the matching raw quota group.
+  The Usage display filter must never change which quota a task spends.
+
 - Keep admin username changes under Account. Reuse setup validation and require the current password.
   Rotate the session and preserve TOTP and SSO settings.
 

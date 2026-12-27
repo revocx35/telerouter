@@ -770,7 +770,7 @@ Token history and subscription limits of Claude Code, Codex and Antigravity, off
 
 **No waste tasks** (`nowaste.py`, 0.44). `config.usage.no_waste` has a rule per provider (`enabled`, `keep` %, `day`,
 `time`, `every_minutes`, `count`, `concurrent`) and a time zone. The tasks are `ScheduledTask`s with `schedule: "nowaste"` (no clock:
-`cron.next_run` gives None; sessions only, on a Claude Code or Codex machine) and `repeat` always | continuous | week | once; the
+`cron.next_run` gives None; sessions only, on a Claude Code, Codex or Antigravity machine) and `repeat` always | continuous | week | once; the
 scheduler runs them with `trigger: "nowaste"`. `NoWaste.tick()` (30 s) groups them per subscription (provider + account
 email, so two machines on one account share a week) and starts up to `count` per round, with
 at most `concurrent` running, when all of this holds:
@@ -779,10 +779,13 @@ at most `concurrent` running, when all of this holds:
 * `every_minutes` have passed since the last no waste start that was not a continuous task (taken from the run history, so a restart keeps the pace);
 * limits read in the last 60 s say more than `keep` is left, and at least 10% of the session window. No answer, no start.
 
-The one that waited longest goes first; `week` skips tasks that ran since the week began; `once` turns the task off as it
+Since 0.52 the admin saves the ordered task IDs with `PUT /api/usage/no-waste/{provider}/order`.
+The first eligible task in config order goes first. Persistent tasks rotate to the back within their account on start.
+Antigravity requires explicit Gemini or Claude/GPT models to select `antigravity` or `antigravity_3p`.
+Both read the same raw probe, each requiring its own weekly and session windows regardless of display filters.
+ `week` skips tasks that ran since the week began; `once` turns the task off as it
 starts. `continuous` (0.49) skips the interval and `count`: such a task starts whenever a place is free, at least 5 min after
-its last start; failed runs in a row wait 10, 20, 40 ... up to 120 min, so a broken task cannot spin. It competes with the
-other tasks by who waited longest, so with one place a due round still gets its turn. Its header tells the agent to do one
+its last start; failed runs in a row wait 10, 20, 40 ... up to 120 min, so a broken task cannot spin. It shares the same queue as interval tasks. Its header tells the agent to do one
 round. A task never runs twice at once (`Scheduler.running` is keyed by task). Rules saved before 0.49 get
 `concurrent = count`. Rules and tasks are looked up again after a limit read, which can take 90 s.
 Running tasks count against `concurrent` and are never stopped by the rule. While a rule is on and has tasks, limits
