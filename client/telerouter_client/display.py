@@ -631,7 +631,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.22.1"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.22.2"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -750,13 +750,11 @@ body.active #home { opacity:0; }
 .day-list .cal-x { white-space:normal; overflow-wrap:anywhere; }
 .day-list .cal-x small { display:block; margin:0; }
 .day-list .cal-t { width:6.5em; }
-.us-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5em; }
-.us-top strong { font-weight:500; }
-.us-top[hidden] { display:none; }
-.us-tabs { display:flex; gap:4px; margin-left:.5em; }
-.us-toggle { min-width:104px; min-height:52px; touch-action:manipulation; color:var(--fg); }
+.us-tabs { flex:none; display:flex; gap:.4em; }
+.us-toggle { flex:1; min-width:0; min-height:56px; touch-action:none; color:var(--fg); user-select:none; }
 .us-toggle[aria-pressed="true"] { background:var(--accent); color:var(--bg); }
-.us-top strong { font-size:.9em; color:var(--dim); }
+.us-content { flex:1; min-height:0; display:flex; flex-direction:column; gap:.5em; overflow:auto; }
+.us-content strong { font-size:.9em; font-weight:500; color:var(--dim); }
 .us-summary { display:flex; flex-wrap:wrap; gap:.25em 1em; justify-content:space-between; }
 .us-summary .us-head { gap:.3em; font-size:.9em; }
 .us-summary .us-head small { display:block; }
@@ -1413,7 +1411,7 @@ JS = r"""
     return cols;
   }
 
-  function usageHistory(h, wrap) {
+  function usageHistory(h, wrap, openLimits) {
     var cols = el("div", "us-summary"), peak = 0, fmt = h.metric === "tokens" ? short : usd;
     h.tools.forEach(function (t) {
       var head = usageHead(t);
@@ -1449,6 +1447,7 @@ JS = r"""
       event.stopPropagation();
       var rect = g.getBoundingClientRect(), n = h.tools[0].series.length;
       var i = Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * (n - 1));
+      if (selected === i && openLimits) { openLimits(); return; }
       selected = selected === i ? -1 : i;
       if (selected < 0) {
         probe.remove();
@@ -1476,8 +1475,12 @@ JS = r"""
   }
 
   function usageSection(p, root, box) {
-    var wrap = el("div", "wrap"), last = "", limits = p.usage_show === "limits";
-    var top = el("div", "us-top"), caption = el("strong", ""), tabs = el("div", "us-tabs");
+    var frame = el("div", "wrap"), wrap = el("div", "us-content"), last = "", limits = p.usage_show === "limits";
+    var caption = el("strong", ""), tabs = el("div", "us-tabs");
+    frame.style.fontSize = p.font_size + "vh";
+    frame.appendChild(wrap);
+    box.appendChild(frame);
+    function openLimits() { select(true); }
     function select(showLimits) {
       if (limits === showLimits) return;
       limits = showLimits;
@@ -1493,26 +1496,22 @@ JS = r"""
       ["History", "Limits"].forEach(function (label, i) {
         var button = el("button", "us-toggle", label);
         button.onclick = function () { select(i === 1); };
-        button.onpointerup = function (e) {
-          if (e.isPrimary && e.pointerType === "touch" && document.elementFromPoint(e.clientX, e.clientY) === button)
-            select(i === 1);
+        button.onpointerdown = function (e) {
+          if (e.isPrimary && e.button === 0) select(i === 1);
         };
         tabs.appendChild(button);
       });
-      top.appendChild(tabs);
+      frame.appendChild(tabs);
     }
-    top.appendChild(caption);
-    wrap.appendChild(top);
-    wrap.style.fontSize = p.font_size + "vh";
-    box.appendChild(wrap);
     function update() {
       var u = usage[p.id] || { enabled: true, accounts: null, history: null }, now = Date.now();
       var sig = JSON.stringify(u) + (limits ? Math.floor(now / 30000) : "");       // the countdowns move on
       if (sig === last) return;
       last = sig;
-      while (wrap.lastChild !== top) wrap.removeChild(wrap.lastChild);
-      top.hidden = !u.enabled;
+      wrap.textContent = "";
+      if (tabs.children.length) tabs.style.display = u.enabled ? "" : "none";
       if (!u.enabled) { wrap.appendChild(el("div", "us-note", "Usage tracking is off in telerouter.")); return; }
+      wrap.appendChild(caption);
       var h = u.history;
       if (tabs.children.length) {
         tabs.children[0].setAttribute("aria-pressed", String(!limits));
@@ -1525,7 +1524,7 @@ JS = r"""
         else if (!u.accounts.length) wrap.appendChild(el("div", "us-note", "No limits: no connected machine has Claude Code, Codex or Antigravity."));
         else wrap.appendChild(usageLimits(u.accounts, now));
       } else {
-        if (u.history) usageHistory(u.history, wrap);
+        if (u.history) usageHistory(u.history, wrap, p.usage_show === "both" ? openLimits : null);
         else wrap.appendChild(el("div", "us-note", "Loading the history…"));
       }
     }

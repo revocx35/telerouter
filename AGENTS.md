@@ -133,7 +133,7 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
 
 - Smart display touch controls live in the speaker client. Bump the UI revision in `display._sse`
   when changing the page so connected kiosks reload after a client restart.
-  Keep History and Limits as fixed targets so repeated touch and mouse events select the same view.
+  Keep History and Limits as fixed targets below the graph so repeated touch and mouse events select the same view.
 
 ## Hard-won facts
 
