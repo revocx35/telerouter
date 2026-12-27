@@ -631,7 +631,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.21"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.22"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -737,11 +737,32 @@ body.active #home { opacity:0; }
 .cal-it.deadline .cal-x::before { content:"Due: "; color:var(--think); }
 .cal-none { color:var(--dim); font-size:.9em; margin:.1em 0 .2em; }
 .cal-err { color:var(--off); font-size:.85em; margin-bottom:.5em; }
+.mon-day:not(.blank), .calendar .text .cal-day:has(.cal-dh small), .usage.switchable, .us-chart svg { cursor:pointer; touch-action:manipulation; }
+.day-detail { position:absolute; inset:0; z-index:1; background:#10202d; font-size:max(16px,2.2vh); display:flex; flex-direction:column; }
+.day-detail[hidden] { display:none; }
+.day-bar { display:flex; gap:.35em; align-items:center; padding:.4em; }
+.day-bar strong { flex:1; text-align:center; }
+.day-bar button, .us-toggle { font:inherit; color:var(--accent); background:#ffffff10; border:0; border-radius:.6em;
+  min-width:44px; min-height:44px; cursor:pointer; padding:0 .65em; }
+.day-bar button:disabled { opacity:.3; }
+.day-list { overflow:auto; padding:.4em 1em; }
+.day-list .cal-it { margin:.65em 0; }
+.day-list .cal-x { white-space:normal; overflow-wrap:anywhere; }
+.day-list .cal-x small { display:block; margin:0; }
+.day-list .cal-t { width:6.5em; }
+.us-top { display:flex; align-items:center; justify-content:space-between; gap:.5em; }
+.us-top strong { font-weight:500; }
+.us-toggle { font-size:.9em; }
+.us-summary { display:flex; flex-wrap:wrap; gap:.25em 1em; justify-content:space-between; }
+.us-summary .us-head { gap:.3em; font-size:.9em; }
+.us-summary .us-head small { display:block; }
+.us-summary .sum { margin:0; }
+.us-chart .probe { stroke:var(--accent); stroke-width:2; stroke-dasharray:4 3; }
 /* usage: limits (a line per window) and history (totals + a chart) of Claude Code, Codex and Antigravity */
 .usage { --claude:#d97757; --codex:#fff; --antigravity:#60a5fa; }
-.usage .wrap { position:absolute; inset:0; padding:.7em 1em; display:flex; flex-direction:column; gap:.8em; overflow:hidden;
+.usage .wrap { position:absolute; inset:0; padding:.7em 1em; display:flex; flex-direction:column; gap:.5em; overflow:auto;
   line-height:1.3; }
-.us-cols { flex:none; display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap:.8em 2em; }
+.us-cols { flex:none; display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap:.65em 1em; }
 .us-head { display:flex; align-items:center; gap:.5em; font-weight:600; white-space:nowrap; overflow:hidden; margin-bottom:.15em; }
 .us-head small { font-weight:400; font-size:.8em; color:var(--dim); overflow:hidden; text-overflow:ellipsis; }
 .us-head small.warn { color:var(--think); }
@@ -752,6 +773,9 @@ body.active #home { opacity:0; }
 .us-mark.antigravity { fill:var(--antigravity); }
 .us-win { display:grid; grid-template-columns:4.6em minmax(2em, 1fr) 4.6em 4.4em; align-items:center; gap:.5em;
   font-variant-numeric:tabular-nums; white-space:nowrap; }
+.us-cols .antigravity { grid-column:1 / -1; }
+.antigravity .us-win { grid-template-columns:minmax(5em, 10em) minmax(2em, 1fr) 4.6em 4.4em; }
+.antigravity .us-win .l { white-space:normal; }
 .us-win .l { color:var(--dim); font-size:.9em; overflow:hidden; text-overflow:ellipsis; }
 .us-win b { text-align:right; font-weight:600; }
 .us-win b.low { color:var(--think); }
@@ -764,7 +788,7 @@ body.active #home { opacity:0; }
 .us-bar i.antigravity { background:var(--antigravity); }
 .us-bar u { position:absolute; top:0; bottom:0; width:.2em; margin-left:-.1em; background:var(--accent); }
 .us-note { color:var(--dim); }
-.us-chart { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+.us-chart { flex:1; min-height:5em; display:flex; flex-direction:column; overflow:hidden; }
 .us-chart svg { flex:1; min-height:0; width:100%; display:block; }
 .us-chart path { stroke-width:.2vh; stroke-linejoin:round; }
 .us-chart .claude { stroke:var(--claude); fill:var(--claude); }
@@ -1133,11 +1157,65 @@ JS = r"""
     return d.toLocaleDateString([], { weekday: "long" });
   }
 
+  function dayRows(wrap, d, now, full) {
+    d.items.forEach(function (it) {
+      var end = it.end || it.time;
+      var past = !!now && !it.all_day && d.date + "T" + (end || "99:99") <= now;
+      var row = el("div", "cal-it " + it.kind + (it.done ? " done" : "") + (past ? " past" : ""));
+      var time = it.time + (full && end !== it.time ? "–" + end : "");
+      row.appendChild(el("span", "cal-t", it.all_day ? (it.kind === "event" ? "all day" : "") : time));
+      var dotEl = el("span", "cal-dot " + it.kind);
+      if (it.color) { if (it.kind === "task") dotEl.style.borderColor = it.color; else dotEl.style.background = it.color; }
+      row.appendChild(dotEl);
+      var x = el("span", "cal-x", it.title);
+      if (it.location) x.appendChild(el("small", "", it.location));
+      row.appendChild(x);
+      wrap.appendChild(row);
+    });
+  }
+
+  function dayDetail(p, box) {
+    var date = "", panel = el("div", "day-detail"), bar = el("div", "day-bar"), list = el("div", "day-list");
+    panel.hidden = true;
+    panel.appendChild(bar);
+    panel.appendChild(list);
+    box.appendChild(panel);
+    function open(value) {
+      date = value;
+      list.scrollTop = 0;
+      update();
+    }
+    function update() {
+      var c = calendars[p.id], days = c ? c.days : [];
+      var i = days.findIndex(function (d) { return d.date === date; });
+      panel.hidden = i < 0;
+      if (i < 0) { date = ""; return; }
+      bar.textContent = list.textContent = "";
+      function button(label, target, description) {
+        var b = el("button", "", label);
+        b.setAttribute("aria-label", description || label);
+        b.disabled = target === undefined;
+        b.onclick = function () { open(target); };
+        bar.appendChild(b);
+      }
+      button("‹", days[i - 1] && days[i - 1].date, "Previous day");
+      bar.appendChild(el("strong", "", new Date(date + "T12:00:00").toLocaleDateString([], {
+        weekday: "short", month: "short", day: "numeric" })));
+      button("›", days[i + 1] && days[i + 1].date, "Next day");
+      button("Back", "");
+      if (c.error) list.appendChild(el("div", "cal-err", c.error));
+      if (!days[i].items.length) list.appendChild(el("div", "cal-none", "Nothing planned"));
+      dayRows(list, days[i], localNow(), true);
+    }
+    return { open: open, update: update };
+  }
+
   function calendar(p, root, box, head, small) {
     if (p.view === "month") { root.classList.add("mview"); return month(p, root, box, head, small); }
     var text = el("div", "text");
     text.style.fontSize = p.font_size + "vh";
     box.appendChild(text);
+    var detail = dayDetail(p, box);
     var last = "";
     function update() {
       var c = calendars[p.id] || { status: "loading", error: "", days: [], todo: [] };
@@ -1148,6 +1226,7 @@ JS = r"""
       var now = c.now ? localNow() : "", sig = JSON.stringify(c) + now;
       if (sig === last) return;
       last = sig;
+      detail.update();
       while (text.firstChild) text.removeChild(text.firstChild);
       if (c.error) text.appendChild(el("div", "cal-err", c.error));
       if (c.status === "loading") { text.appendChild(el("div", "cal-none", "Loading the calendar…")); return; }
@@ -1161,19 +1240,8 @@ JS = r"""
           if (d.date === today || c.days.length <= 3) wrap.appendChild(el("div", "cal-none", "Nothing planned"));
           else return;
         }
-        d.items.forEach(function (it) {
-          var end = it.end && it.end !== it.time ? it.end : it.time;
-          var past = !!now && !it.all_day && d.date + "T" + (end || "99:99") <= now;
-          var row = el("div", "cal-it " + it.kind + (it.done ? " done" : "") + (past ? " past" : ""));
-          row.appendChild(el("span", "cal-t", it.all_day ? (it.kind === "event" ? "all day" : "") : it.time));
-          var dotEl = el("span", "cal-dot " + it.kind);
-          if (it.color) { if (it.kind === "task") dotEl.style.borderColor = it.color; else dotEl.style.background = it.color; }
-          row.appendChild(dotEl);
-          var x = el("span", "cal-x", it.title);
-          if (it.location) x.appendChild(el("small", "", it.location));
-          row.appendChild(x);
-          wrap.appendChild(row);
-        });
+        dayRows(wrap, d, now);
+        wrap.onclick = function () { detail.open(d.date); };
         text.appendChild(wrap);
       });
       if (p.show_todo && c.todo.length) {
@@ -1202,6 +1270,7 @@ JS = r"""
     wrap.style.fontSize = p.font_size + "vh";
     box.appendChild(wrap);
     var last = "";
+    var detail = dayDetail(p, box);
     function chip(it) {
       var row = el("div", "ev " + (it.kind === "event" && it.all_day ? "allday" : it.kind) + (it.done ? " done" : ""));
       if (it.kind === "event" && it.all_day) {
@@ -1249,6 +1318,7 @@ JS = r"""
       if (sig === last && force !== true) return;
       last = sig;
       while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      detail.update();
       var dow = el("div", "mon-dow"), base = new Date(2024, 0, 1);    // a Monday
       for (var k = 0; k < 7; k++) {
         dow.appendChild(el("div", "", new Date(base.getTime() + k * 86400000).toLocaleDateString([], { weekday: "short" })));
@@ -1268,6 +1338,7 @@ JS = r"""
         d.items.forEach(function (it) {
           items.appendChild(chip(it));
         });
+        cell.onclick = function () { detail.open(d.date); };
         cell.appendChild(items);
         grid.appendChild(cell);
         cells.push([items, d.items.length]);
@@ -1313,7 +1384,7 @@ JS = r"""
   function usageLimits(accounts, now) {
     var cols = el("div", "us-cols");
     accounts.forEach(function (a) {
-      var box = el("div", ""), h = usageHead(a);
+      var box = el("div", a.provider), h = usageHead(a);
       var extra = [a.plan, a.credits ? a.credits + (a.credits === 1 ? " reset credit" : " reset credits") : ""];
       h.appendChild(el("small", a.stale ? "warn" : "", a.stale ? "not updated" : extra.filter(Boolean).join(" · ")));
       box.appendChild(h);
@@ -1339,16 +1410,17 @@ JS = r"""
   }
 
   function usageHistory(h, wrap) {
-    var cols = el("div", "us-cols"), peak = 0, fmt = h.metric === "tokens" ? short : usd;
+    var cols = el("div", "us-summary"), peak = 0, fmt = h.metric === "tokens" ? short : usd;
     h.tools.forEach(function (t) {
       var head = usageHead(t);
-      head.appendChild(el("small", "", short(t.tokens) + " tokens" + (t.unpriced ? " · some without a price" : "")));
-      head.appendChild(el("span", "sum", usd(t.cost)));
+      var label = head.lastChild;
+      label.appendChild(el("small", "", usd(t.cost) + (t.unpriced ? "*" : "") + " · " + short(t.tokens) + " tokens"));
       cols.appendChild(head);
       peak = Math.max.apply(null, t.series.concat(peak));
     });
     wrap.appendChild(cols);
     if (!h.tools.length) cols.appendChild(el("div", "us-note", "No usage in this time."));
+    if (h.tools.some(function (t) { return t.unpriced; })) wrap.appendChild(el("small", "us-note", "* Some usage has no price"));
     if (!peak) return;
     var chart = el("div", "us-chart"), g = svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none" });
     h.tools.forEach(function (t) {
@@ -1367,28 +1439,63 @@ JS = r"""
     axis.appendChild(el("span", "", name(h.first)));
     axis.appendChild(el("span", "", "peak " + fmt(peak) + (h.days === 1 ? " in an hour" : " in a day")));
     axis.appendChild(el("span", "", h.days === 1 ? "now" : "today"));
+    var probe = svg("line", { y1: 0, y2: 100, "class": "probe", "vector-effect": "non-scaling-stroke" });
+    var peakLabel = axis.children[1], original = peakLabel.textContent, selected = -1;
+    g.onclick = function (event) {
+      event.stopPropagation();
+      var rect = g.getBoundingClientRect(), n = h.tools[0].series.length;
+      var i = Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * (n - 1));
+      selected = selected === i ? -1 : i;
+      if (selected < 0) {
+        probe.remove();
+        peakLabel.textContent = original;
+      } else {
+        var x = n > 1 ? i * 100 / (n - 1) : 50;
+        probe.setAttribute("x1", x);
+        probe.setAttribute("x2", x);
+        g.appendChild(probe);
+        var date = new Date(typeof h.first === "number" ? h.first + i * 3600000 : h.first + "T12:00:00");
+        if (typeof h.first !== "number") date.setDate(date.getDate() + i);
+        peakLabel.textContent = date.toLocaleDateString([], { day:"numeric", month:"short" }) +
+          (h.days === 1 ? " · " + name(date.getTime()) : "");
+      }
+      h.tools.forEach(function (t, j) {
+        var label = cols.children[j].querySelector("small"), v = t.series[i] || 0;
+        if (!label.dataset.total) label.dataset.total = label.textContent;
+        label.textContent = selected < 0 ? label.dataset.total : h.metric === "tokens" ?
+          v.toLocaleString() + " tokens" : usd(v) + (t.unpriced ? "*" : "");
+      });
+    };
     chart.appendChild(g);
     chart.appendChild(axis);
     wrap.appendChild(chart);
   }
 
   function usageSection(p, root, box) {
-    var wrap = el("div", "wrap"), last = "";
+    var wrap = el("div", "wrap"), last = "", limits = p.usage_show === "limits";
+    if (p.usage_show === "both") {
+      root.classList.add("switchable");
+      root.onclick = function () { limits = !limits; last = ""; wrap.scrollTop = 0; update(); };
+    }
     wrap.style.fontSize = p.font_size + "vh";
     box.appendChild(wrap);
     function update() {
       var u = usage[p.id] || { enabled: true, accounts: null, history: null }, now = Date.now();
-      var sig = JSON.stringify(u) + Math.floor(now / 30000);       // the countdowns move on
+      var sig = JSON.stringify(u) + (limits ? Math.floor(now / 30000) : "");       // the countdowns move on
       if (sig === last) return;
       last = sig;
       while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
       if (!u.enabled) { wrap.appendChild(el("div", "us-note", "Usage tracking is off in telerouter.")); return; }
-      if (p.usage_show !== "history") {
+      var top = el("div", "us-top"), h = u.history;
+      top.appendChild(el("strong", "", limits ? "Limits" : !h ? "History" :
+        (h.days === 1 ? "Last 24 hours" : "Last " + h.days + " days") + " · " + (h.metric === "tokens" ? "Tokens" : "Cost")));
+      if (p.usage_show === "both") top.appendChild(el("button", "us-toggle", limits ? "History ›" : "Limits ›"));
+      wrap.appendChild(top);
+      if (limits) {
         if (!u.accounts) wrap.appendChild(el("div", "us-note", "Reading the limits…"));
         else if (!u.accounts.length) wrap.appendChild(el("div", "us-note", "No limits: no connected machine has Claude Code, Codex or Antigravity."));
         else wrap.appendChild(usageLimits(u.accounts, now));
-      }
-      if (p.usage_show !== "limits") {
+      } else {
         if (u.history) usageHistory(u.history, wrap);
         else wrap.appendChild(el("div", "us-note", "Loading the history…"));
       }

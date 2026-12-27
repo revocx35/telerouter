@@ -131,6 +131,9 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   accept an approval from an agent's own words: the yes must be the owner's (a turn telerouter delivered after the
   question, or a tap on a smart screen).
 
+- Smart display touch controls live in the speaker client. Bump the UI revision in `display._sse`
+  when changing the page so connected kiosks reload after a client restart.
+
 ## Hard-won facts
 
 - **An agent's `trm_` token is issued once, not per start.** Only its hash is stored, so a (re)start reads the

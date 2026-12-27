@@ -257,6 +257,10 @@ the next month), sends `month` = that month (the title; earlier days of this wee
 with blank cells) and leaves out the To do list; the page draws
 Calendula's dark month view with fixed Calendula colours and fits each day's items after layout ("+N more").
 
+Client 0.22 keeps the usage view and calendar day selection in each panel. The graph uses hourly
+millisecond offsets or local calendar dates from the first bucket. Day navigation uses just the days
+in the current snapshot. These interactions require no server requests.
+
 **Usage sections** (server 0.45, client 0.19): `screens.usage_loop` (10 min; 1 min while no limits were read because a
 machine is not connected) and `usage_soon` (screen saved or connected, tracking switched) run `refresh_usage`, which does
 nothing unless a *connected* display has such a section. It reads the history with `Usage.summary` (time zone
