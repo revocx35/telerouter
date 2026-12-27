@@ -631,7 +631,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.22"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.22.1"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -685,7 +685,7 @@ main { height:100%; position:relative; }
 #home { position:absolute; inset:0; transition:opacity .8s ease; }
 body.active #home { opacity:0; }
 #clock { position:absolute; left:50%; top:45%; transform:translate(-50%,-50%); text-align:center; white-space:nowrap;
-  z-index:2; }
+  z-index:2; pointer-events:none; }
 #clock[hidden] { display:none; }
 #clock { font-size:22vh; }
 #time { font-size:1em; font-weight:200; letter-spacing:-.02em; line-height:1; font-variant-numeric:tabular-nums; }
@@ -737,22 +737,26 @@ body.active #home { opacity:0; }
 .cal-it.deadline .cal-x::before { content:"Due: "; color:var(--think); }
 .cal-none { color:var(--dim); font-size:.9em; margin:.1em 0 .2em; }
 .cal-err { color:var(--off); font-size:.85em; margin-bottom:.5em; }
-.mon-day:not(.blank), .calendar .text .cal-day:has(.cal-dh small), .usage.switchable, .us-chart svg { cursor:pointer; touch-action:manipulation; }
+.mon-day:not(.blank), .calendar .text .cal-day:has(.cal-dh small), .usage.switchable, .us-chart svg { touch-action:manipulation; }
 .day-detail { position:absolute; inset:0; z-index:1; background:#10202d; font-size:max(16px,2.2vh); display:flex; flex-direction:column; }
 .day-detail[hidden] { display:none; }
 .day-bar { display:flex; gap:.35em; align-items:center; padding:.4em; }
 .day-bar strong { flex:1; text-align:center; }
 .day-bar button, .us-toggle { font:inherit; color:var(--accent); background:#ffffff10; border:0; border-radius:.6em;
-  min-width:44px; min-height:44px; cursor:pointer; padding:0 .65em; }
+  min-width:44px; min-height:44px; cursor:none; padding:0 .65em; }
 .day-bar button:disabled { opacity:.3; }
 .day-list { overflow:auto; padding:.4em 1em; }
 .day-list .cal-it { margin:.65em 0; }
 .day-list .cal-x { white-space:normal; overflow-wrap:anywhere; }
 .day-list .cal-x small { display:block; margin:0; }
 .day-list .cal-t { width:6.5em; }
-.us-top { display:flex; align-items:center; justify-content:space-between; gap:.5em; }
+.us-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5em; }
 .us-top strong { font-weight:500; }
-.us-toggle { font-size:.9em; }
+.us-top[hidden] { display:none; }
+.us-tabs { display:flex; gap:4px; margin-left:.5em; }
+.us-toggle { min-width:104px; min-height:52px; touch-action:manipulation; color:var(--fg); }
+.us-toggle[aria-pressed="true"] { background:var(--accent); color:var(--bg); }
+.us-top strong { font-size:.9em; color:var(--dim); }
 .us-summary { display:flex; flex-wrap:wrap; gap:.25em 1em; justify-content:space-between; }
 .us-summary .us-head { gap:.3em; font-size:.9em; }
 .us-summary .us-head small { display:block; }
@@ -1473,10 +1477,32 @@ JS = r"""
 
   function usageSection(p, root, box) {
     var wrap = el("div", "wrap"), last = "", limits = p.usage_show === "limits";
+    var top = el("div", "us-top"), caption = el("strong", ""), tabs = el("div", "us-tabs");
+    function select(showLimits) {
+      if (limits === showLimits) return;
+      limits = showLimits;
+      last = "";
+      wrap.scrollTop = 0;
+      update();
+    }
     if (p.usage_show === "both") {
       root.classList.add("switchable");
-      root.onclick = function () { limits = !limits; last = ""; wrap.scrollTop = 0; update(); };
+      root.onclick = function () { select(!limits); };
+      // Keep the targets fixed across redraws. A compatibility click after a tap selects the same view.
+      tabs.onclick = function (e) { e.stopPropagation(); };
+      ["History", "Limits"].forEach(function (label, i) {
+        var button = el("button", "us-toggle", label);
+        button.onclick = function () { select(i === 1); };
+        button.onpointerup = function (e) {
+          if (e.isPrimary && e.pointerType === "touch" && document.elementFromPoint(e.clientX, e.clientY) === button)
+            select(i === 1);
+        };
+        tabs.appendChild(button);
+      });
+      top.appendChild(tabs);
     }
+    top.appendChild(caption);
+    wrap.appendChild(top);
     wrap.style.fontSize = p.font_size + "vh";
     box.appendChild(wrap);
     function update() {
@@ -1484,13 +1510,16 @@ JS = r"""
       var sig = JSON.stringify(u) + (limits ? Math.floor(now / 30000) : "");       // the countdowns move on
       if (sig === last) return;
       last = sig;
-      while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      while (wrap.lastChild !== top) wrap.removeChild(wrap.lastChild);
+      top.hidden = !u.enabled;
       if (!u.enabled) { wrap.appendChild(el("div", "us-note", "Usage tracking is off in telerouter.")); return; }
-      var top = el("div", "us-top"), h = u.history;
-      top.appendChild(el("strong", "", limits ? "Limits" : !h ? "History" :
-        (h.days === 1 ? "Last 24 hours" : "Last " + h.days + " days") + " · " + (h.metric === "tokens" ? "Tokens" : "Cost")));
-      if (p.usage_show === "both") top.appendChild(el("button", "us-toggle", limits ? "History ›" : "Limits ›"));
-      wrap.appendChild(top);
+      var h = u.history;
+      if (tabs.children.length) {
+        tabs.children[0].setAttribute("aria-pressed", String(!limits));
+        tabs.children[1].setAttribute("aria-pressed", String(limits));
+      }
+      caption.textContent = limits ? "Limits remaining" : !h ? "History" :
+        (h.days === 1 ? "Last 24 hours" : "Last " + h.days + " days") + " · " + (h.metric === "tokens" ? "Tokens" : "Cost");
       if (limits) {
         if (!u.accounts) wrap.appendChild(el("div", "us-note", "Reading the limits…"));
         else if (!u.accounts.length) wrap.appendChild(el("div", "us-note", "No limits: no connected machine has Claude Code, Codex or Antigravity."));

@@ -39,12 +39,12 @@ const { chromium } = require("playwright-core"),
       windows: [{ label: "Weekly", used: 30 }],
     }));
     const panels = [
-      { kind: "usage", id: "u", usage_show: "both", x: 0, y: 0, w: 42, h: 54, font_size: 2 },
-      { kind: "calendar", view: "month", id: "c", x: 42, y: 0, w: 58, h: 80, font_size: 1.3 },
+      { kind: "usage", id: "u", usage_show: "both", x: 58, y: 0, w: 42, h: 54, font_size: 2 },
+      { kind: "calendar", view: "month", id: "c", x: 0, y: 20, w: 58, h: 80, font_size: 1.3 },
     ];
     const ev = {
       type: "snapshot",
-      screen: { panels, clock: { show: false }, accent: "#66bbff" },
+      screen: { panels, header: true, clock: { show: true, x: 31, y: 10, size: 15, seconds: true }, accent: "#66bbff" },
       usage: {
         u: { enabled: true, history: { first: "2026-12-21", days: 7, metric: "cost", tools }, accounts: tools },
       },
@@ -70,7 +70,15 @@ const { chromium } = require("playwright-core"),
     const tap = (s) => page.locator(s).first().tap();
     await tap(".us-chart svg");
     assert.match(await page.innerText(".us-summary"), /6\.00/);
-    await tap(".us-toggle");
+    const limits = page.getByRole("button", { name: "Limits" });
+    const history = page.getByRole("button", { name: "History" });
+    assert.equal(await limits.evaluate((b) => getComputedStyle(b).cursor), "none");
+    await limits.tap();
+    await limits.click();
+    assert.equal(await limits.getAttribute("aria-pressed"), "true");
+    await history.tap();
+    await page.waitForSelector(".us-chart");
+    await limits.click();
     await send();
     assert.equal(await page.locator(".us-win").count(), 3);
     await tap(".us-cols");

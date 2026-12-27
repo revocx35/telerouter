@@ -1,4 +1,4 @@
-# Smart display touch controls ship with speaker client 0.22 or later. No extra ports are needed.
+# Smart display touch controls ship with speaker client 0.22 (separate History and Limits buttons in 0.22.1). No extra ports are needed.
 # Configure the voice agent in Agents & machines. Settings persist in the data volume.
 # Codex app jobs default to read-only. Set their parent folder in Agents & machines to allow transfers.
 # Sessions API access is per machine. Codex and Hermes job tools need python3 on the SSH host.
