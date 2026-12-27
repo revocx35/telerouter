@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from telerouter.budget import Budget, BudgetStop, allowance
+from telerouter.budget import Budget, BudgetStop, allowance, baseline, training
 from telerouter.scheduler import Scheduler
 from .test_tasks import _Eng, _settle, task
 
@@ -79,11 +79,47 @@ async def test_interrupt(tmp_path, monkeypatch):
     assert stopped.is_set() and r["status"] == "budget" and r["week_used"] == 11
 
 
-def test_spike_requires_stable_history():
-    assert allowance([5] * 19, 10, 12) == 0
-    assert allowance([1, 9] * 10, 10, 12) == 0
-    assert allowance([6] * 20, 10, 10) == 0
-    assert allowance([6] * 20, 10, 12) == 5
+def test_spike_scales_with_evidence():
+    bonuses = [allowance(*baseline([5] * count), 10, 10) for count in (2, 3, 5, 10, 20)]
+    assert bonuses[0] == 0 and bonuses[-1] == 5
+    assert all(a < b for a, b in zip(bonuses, bonuses[1:]))
+    assert baseline([1, 9] * 10)[1] == 0
+    assert baseline([0] * 10)[1] == 0
+    assert baseline([5] * 8 + [9, 10])[1] < baseline([5] * 10)[1]
+    assert allowance(*baseline([6] * 20), 10, 10) == 0
+    assert allowance(*baseline([6] * 20), 10, 12) == 5
+
+
+@pytest.mark.parametrize("cost", [5, 9])
+async def test_edit_recovers_or_relearns_without_resetting_week(tmp_path, cost):
+    s = fixture(tmp_path, 0, 5, 5, 5 + cost, 20, 20 + cost, 40, 40 + cost, 60, 60 + cost)
+    t = task(week_limit_pct=80, adaptive_budget=True)
+    s.run_now(t)
+    await _settle(s)
+    ledger = next(iter(s.st(t.id)["budgets"].values()))
+    ledger["history"] = [5] * 20
+    s._save()
+    t.prompt = "New instructions"
+    scores = []
+    for i in range(4):
+        s = Scheduler(s.engine)
+        r = s.run_now(t)
+        await _settle(s)
+        scores.append(r["budget_confidence"])
+        assert r["week_used"] == 5 + (i + 1) * cost
+    assert scores[0] == 0
+    assert r["budget_median"] == cost
+    if cost == 5:
+        assert 0 < scores[1] < scores[2] < scores[3] == 100
+    else:
+        assert scores == [0, 0, 0, 51]
+    assert t.prompt not in s.path.read_text()
+
+
+def test_old_history_and_model_change():
+    ledger = {"model": "m", "history": [5] * 20}
+    assert training(ledger, "m", "edited") == ([], [5] * 20)
+    assert training(ledger, "other", "edited") == ([], [])
 
 
 async def test_weekly_cap_wins_over_spike(tmp_path):

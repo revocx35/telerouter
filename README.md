@@ -281,11 +281,18 @@ weekly subscription. With 10% per run and 25% per week, two runs that each use 1
 5% for this task until the provider resets. Blank or zero disables either limit. Manual runs and
 No waste runs count too. History shows measured usage, extensions and stop reasons.
 
-The optional spike adjustment uses the last 20 successful, unextended measurements for this task,
-subscription and model. At least 16 must be within 30% of a positive median. If usage reaches the
-run limit and is at least twice the median, the run gets one extra allowance of up to the median
-or half its limit, whichever is smaller. The weekly cap still applies. A spike can also mean the
-task itself got more expensive. Concurrent activity counts in full toward the weekly cap.
+With **spike adjustment** enabled, a run reaching its limit at twice its usual usage or more
+can get one extension. The maximum is the smaller of the median and half the run limit. Confidence
+scales the extension. For a 10% limit with a steady 5% median, three successful runs earn about
+2.57 extra percentage points and ten earn 4.29. The weekly cap always applies.
+
+Run history shows the median and confidence used for each decision. Confidence reflects the number
+of successful, unextended runs (up to 20) and how many fall within 30% of their median. A prompt
+edit starts at zero confidence. Three new runs with a median within 20% of the old one restore
+the earlier observations in stages. Otherwise the task learns from the new prompt alone.
+Switching models clears the baseline. None of these changes clears the week's spending.
+Concurrent activity counts in full toward the weekly cap. A spike may mean the task itself got
+more expensive.
 
 These are best-effort limits. Checks run every 30 seconds (10 near a limit) and when work finishes.
 Provider rounding, reporting delay and work already in progress can cause undercounting or overshoot.
@@ -659,6 +666,7 @@ rejected by default; set a DTMF PIN in *Voice & calls* if your PBX takes outside
 | `TELEROUTER_ADVERTISE_IP` | auto | address put into SIP/SDP |
 | `TELEROUTER_INTERNAL_PORT` | 47700 | loopback MCP port for agent tunnels |
 | `TELEROUTER_TRUSTED_PROXIES` | none | `private` or CIDRs whose X-Forwarded-For / X-Forwarded-Host are trusted |
+| `TELEROUTER_LEGACY_SETUP_LAN_ONLY` | false | For Android 0.1.x behind a browser sign-in proxy, use the pinned LAN address for setup and omit the public route. Requires home network access. Android 0.2+ and Wear OS keep using the signed-in dashboard. |
 | `TELEROUTER_PUBLIC_URL` | | only for Android app 0.1.x setup links (0.2+ signs in at your address instead) |
 | `TELEROUTER_SETUP_CODE` | random | fixed first-setup code |
 | `WHISPER_MODEL` | small-int8 | tiny/base/small/medium-int8 |

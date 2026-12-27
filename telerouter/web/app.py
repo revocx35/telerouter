@@ -714,7 +714,11 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         # own address with its CA fingerprint as the LAN backup
         host = request.headers.get("host", f"localhost:{settings.https_port}")
         q = {"v": "1", "server": f"https://{host}", "lan": server, "ca": tls.ca_sha256, "code": code}
-        public = settings.public_url
+        # Old clients also try the dashboard host when "public" is absent.
+        # Behind browser-only authentication both routes must point to LAN.
+        if settings.legacy_setup_lan_only:
+            q["server"] = server
+        public = "" if settings.legacy_setup_lan_only else settings.public_url
         if public and re.match(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$", public):
             q["public"] = public
         link = "telerouter://setup?" + urlencode(q)

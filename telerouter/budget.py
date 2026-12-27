@@ -1,5 +1,6 @@
 """Per-task budgets in percentage points of the provider's weekly window."""
 import asyncio
+import hashlib
 import statistics
 import time
 
@@ -22,16 +23,55 @@ def target(store, task):
     return obj, group
 
 
-def allowance(history, limit, used):
-    """One bounded extension for a clear outlier against a stable recent baseline."""
-    if len(history) < 20 or not limit or used < limit:
-        return 0
+def training(ledger, model, prompt):
+    """Keep one previous prompt as a reference without storing request text."""
+    digest = hashlib.sha256(prompt.strip().encode()).hexdigest()
+    if ledger.get("model") != model:
+        ledger.update(model=model, history=[], previous=[])
+    if ledger.get("prompt_hash") != digest:
+        ledger.update(prompt_hash=digest, previous=ledger.get("history", []), history=[])
+    return ledger["history"], ledger.get("previous", [])
+
+
+def similar(previous, typical):
+    old = statistics.median(previous)
+    return old > 0 and abs(old - typical) <= old * .2
+
+
+def baseline(history, previous=()):
+    """Return typical usage and a 0–1 confidence score, independent of the current run."""
+    if not history:
+        return 0, 0
     typical = statistics.median(history)
-    if typical <= 0 or used < 2 * typical:
+    if typical <= 0:
+        return 0, 0
+    # A prompt edit discounts past evidence. Matching results restore it in
+    # thirds. A changed median learns entirely from the new prompt.
+    weight = 0
+    if previous and similar(previous, typical):
+        weight = min(1, len(history) / 3)
+    count = len(history) + weight * len(previous)
+    if count < 3:
+        return typical, 0
+
+    def consistent(values):
+        return sum(abs(x - typical) <= typical * .3 for x in values)
+
+    share = (consistent(history) + weight * consistent(previous)) / count
+    # Reward repeatability and sample size separately. No bonus if at most
+    # half the evidence agrees. Diminishing returns up to 20 effective runs.
+    confidence = min(1, 1.2 * count / (count + 4)) * max(0, 2 * share - 1)
+    if previous and len(history) < 3:
+        confidence *= len(history) / 3
+    return typical, confidence
+
+
+def allowance(typical, confidence, limit, used):
+    if not limit or used < limit or used < 2 * typical:
         return 0
-    if sum(abs(x - typical) <= typical * .3 for x in history) < 16:
-        return 0
-    return min(typical, limit / 2, 100 - limit)
+    maximum = min(typical, limit / 2, 100 - limit)
+    bonus = min(maximum, round(maximum * confidence, 3))
+    return bonus if used < limit + bonus else 0
 
 
 class Budget:
@@ -91,13 +131,14 @@ class Budget:
         ledger["last"] = max(value, last)
         if not first:
             self.used = round(self.used + delta, 6)
-        if ledger.get("model") != self.model:
-            ledger.update(model=self.model, history=[])
-        history = ledger.setdefault("history", [])
-        self.history = history
+        if first:
+            self.history, self.previous = training(ledger, self.model, t.prompt)
+        typical, confidence = baseline(self.history, self.previous)
+        if t.adaptive_budget:
+            r.update(budget_median=typical, budget_confidence=round(100 * confidence))
         room = not t.week_limit_pct or ledger["week"] < t.week_limit_pct
         if not final and t.adaptive_budget and not self.extra and room:
-            self.extra = allowance(history, t.run_limit_pct, self.used)
+            self.extra = allowance(typical, confidence, t.run_limit_pct, self.used)
         r.update(run_used=self.used, week_used=ledger["week"], week_reset=reset, budget_extra=self.extra)
         remaining = []
         reason = ""
@@ -147,7 +188,15 @@ class Budget:
                     await self.sample(final=True)
             except BudgetStop as exc:
                 self.run["budget_note"] = str(exc) + " Final usage unconfirmed."
-        if not self.extra and not self.run.get("budget_note"):
+        if self.task.id in self.scheduler.state and not self.extra and not self.run.get("budget_note"):
             self.history.append(self.used)
             del self.history[:-20]
+            ledger = self.scheduler.st(self.task.id)["budgets"][self.key]
+            if len(self.history) == 3 and ledger.get("previous"):
+                # Settle the comparison once. Don't reintroduce obsolete data
+                # if a harder task happens to drift back months later.
+                old = ledger.pop("previous")
+                typical = statistics.median(self.history)
+                if similar(old, typical):
+                    self.history[:] = (old + self.history)[-20:]
         return result

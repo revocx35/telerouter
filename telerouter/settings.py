@@ -43,6 +43,7 @@ class Settings:
     advertise_ip: str = field(default_factory=lambda: _env("ADVERTISE_IP"))
     # plain-HTTP listener Google Cast speakers fetch their audio from (single-use URLs; only used with Cast outputs)
     cast_port: int = field(default_factory=lambda: _int("CAST_PORT", 8480))
+    legacy_setup_lan_only: bool = field(default_factory=lambda: _bool("LEGACY_SETUP_LAN_ONLY", False))
     # https://host[:port] where the phone app reaches telerouter from the internet (a reverse proxy with a public
     # certificate in front of /ws/client); "" = only the address the admin UI was opened with
     public_url: str = field(default_factory=lambda: _env("PUBLIC_URL").rstrip("/"))

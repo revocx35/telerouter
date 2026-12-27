@@ -396,6 +396,9 @@ heard the phrase, past the 4 s window, and both answered although the iMac was r
 
 App 0.1.x (setup links with a pinned LAN CA, `TELEROUTER_PUBLIC_URL`) still works: `/api/clients/enroll` still
 returns `app_link`, and `Authorization: Bearer` still works on `/ws/client`.
+With `TELEROUTER_LEGACY_SETUP_LAN_ONLY=true`, the link gives the pinned LAN address for both
+`server` and `lan` and omits `public`. Otherwise the old client also tries the dashboard origin
+without its sign-in cookies. Current phone and watch enrollment uses the signed-in base URL.
 
 ## 4. Agents
 
@@ -544,7 +547,11 @@ triggers. It probes the provider on the target SSH connection and shares raw win
 with No waste. A per-task ledger in tasks.json tracks weekly deltas by quota group and hashed
 account (SSH source fallback), independent of run retention. The provider reset clears weekly
 spend while an active run keeps its total. An unfinished interval is reconciled on the next
-start. A bounded history of successful measurements drives the optional median adjustment.
+start. The optional median adjustment uses up to 20 completed, unextended observations. A prompt
+hash separates revisions. The prior sample contributes one third of its weight per matching run
+until the third, when a median within 20% merges the samples and a larger shift discards the old
+sample. Confidence combines a saturating sample count with the fraction near the median.
+Run fields `budget_median` and `budget_confidence` record the decision before learning from that run.
 A budget stop cancels the worker, records status `budget` and preserves the final measurement
 when available. Native transports handle cancellation directly. Legacy Claude gets Escape
 under the session lock. A completed reply survives a limit reached during maintenance.

@@ -41,6 +41,8 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 ## Conventions
 
 - Task budgets use weekly percentage points. Keep the persistent ledger separate from run history.
+  Prompt edits discount prior samples until three runs establish whether the median still matches.
+  Keep legacy LAN setup separate from the signed-in Android and watch enrollment paths.
   Share raw quota selection with No waste. Never extend the weekly cap or train the median on extended runs.
 
 - No waste uses config task order within each subscription. Keep Antigravity Gemini and 3P rules

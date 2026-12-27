@@ -131,7 +131,7 @@ def test_device_enrollment_gives_the_android_app_a_setup_link(settings):
 
     from .test_web import setup_admin
     settings.public_url = "https://jarvis.example.org"
-    t = tls.ensure(settings.data_dir, [])
+    t = tls.ensure(settings.data_dir, ["192.0.2.15"])
     public, _ = create_app(settings, t)
     with TestClient(public, base_url="https://testserver") as c:
         h = {"X-CSRF-Token": setup_admin(c)}
@@ -152,6 +152,14 @@ def test_device_enrollment_gives_the_android_app_a_setup_link(settings):
         assert "lan=https%3A%2F%2Flocalhost%3A8443" in r2["app_link"]
         got = c.post("/api/client/enroll", json={"code": q["code"], "platform": "android"}).json()
         assert got["token"].startswith("trc_")
+        settings.legacy_setup_lan_only = True
+        result = c.post("/api/clients/enroll", json={"name": "Watch"}, headers=h).json()
+        link = parse_qs(urlsplit(result["app_link"]).query)
+        assert link["server"] == link["lan"] == [lan]
+        assert "public" not in link and result["public_url"] == ""
+        body = {"code": result["code"], "platform": "wearos"}
+        assert c.post("/api/client/enroll", json=body).status_code == 200
+        assert c.post("/api/client/enroll", json=body).status_code == 401
 
 
 def _two_devices():
