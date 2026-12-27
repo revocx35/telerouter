@@ -543,6 +543,13 @@ class Usage:
                 "sources": [{"id": k, "label": h["label"], "error": "Not connected." if h["conn"] is None or h["conn"].is_closed() else ""}
                             for k, h in hosts.items()]}
 
+    async def task_limits(self, conn, provider):
+        """Fresh single-provider reading on the SSH connection used for the task."""
+        if provider == "claude":
+            return await self._claude(conn, credits=False)
+        probe = {"codex": self._codex, "antigravity": self._antigravity}[provider]
+        return await probe(conn)
+
     async def _probe_all(self) -> None:
         for source, host in self.hosts().items():
             conn = host["conn"]
@@ -588,7 +595,7 @@ class Usage:
         finally:
             proc.close()
 
-    async def _claude(self, conn) -> dict | None:
+    async def _claude(self, conn, *, credits=True) -> dict | None:
         got = await self._talk(
             conn, "claude", CLAUDE_PROBE,
             [{"type": "control_request", "request_id": i, "request": {"subtype": s}}
@@ -599,7 +606,7 @@ class Usage:
             return None
         init, usage = (got[k]["response"].get("response") or {} for k in ("init", "usage"))
         a = claude_limits(init, usage)
-        return a if a["error"] else a | await self._claude_credits(conn, a["email"])
+        return a if a["error"] or not credits else a | await self._claude_credits(conn, a["email"])
 
     @staticmethod
     async def _claude_credits(conn, email: str) -> dict:

@@ -1480,12 +1480,19 @@ function taskBoard(noWaste) {
       el("p", { class: "hint" }, t.running ? "Running now. " : "", t.next ? `Next run: ${t.next_local}${t.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " (" + t.timezone + ")" : ""}` : noWaste ? "" : "No next run.",
         t.sessions.length && t.target !== "agent" ? `${noWaste ? "Sessions" : " · sessions"}: ${t.sessions.join(", ")}` : ""),
       el("p", { class: "muted" }, t.prompt.length > 240 ? t.prompt.slice(0, 240) + "…" : t.prompt),
+      t.run_limit_pct || t.week_limit_pct ? el("p", { class: "hint" },
+        [t.run_limit_pct ? t.run_limit_pct + "% per run" : "", t.week_limit_pct ? t.week_limit_pct + "% per week" : "",
+         t.adaptive_budget && t.run_limit_pct ? "Spike adjustment on" : ""].filter(Boolean).join(" · ")) : "",
       t.runs.length ? el("table", {}, el("tr", {}, ["Started", "Result", "Took", "Answer"].map(x => el("th", {}, x))),
         t.runs.map(r => el("tr", {},
           el("td", {}, when(r.started), r.trigger === "manual" ? el("span", { class: "muted" }, " (by hand)") : ""),
           el("td", {}, el("span", { class: "chip " + (r.status === "ok" ? "ok" : r.status === "running" ? "warn" : "bad") }, r.status),
             r.session ? el("div", { class: "muted mono" }, r.session) : "",
             r.model ? el("div", { class: "muted" }, r.model) : "",
+            r.run_used !== undefined ? el("div", { class: "muted" },
+              `${r.run_used}% run · ${r.week_used}% week`, r.week_reset ? " · resets " + when(r.week_reset) : "",
+              r.budget_extra ? ` · spike extension +${r.budget_extra}%` : "") : "",
+            r.budget_note ? el("div", { class: "muted" }, r.budget_note) : "",
             r.context_k !== undefined ? el("div", { class: "muted" }, `context ${r.context_k}k`) : ""),
           el("td", {}, r.ended ? `${Math.max(1, Math.round((r.ended - r.started) / 60))} min` : ""),
           el("td", {}, r.error ? el("span", { class: "err" }, r.error) : "",
@@ -1559,6 +1566,13 @@ function taskBoard(noWaste) {
       el("div", { class: "form2" }, field("Name", inp("name", t.name, { placeholder: noWaste ? "e.g. tidy up the tests" : "e.g. morning mail summary" })), field("Where it runs", target)),
       field("What to do", el("textarea", { name: "prompt", rows: 5, placeholder: noWaste ? "e.g. Find untested code in this repo and write tests for it on a new branch." : "e.g. Check my mail and call me if anything is urgent." }, t.prompt)),
       agentBox, sessBox, newBox, ownBox,
+      el("h3", {}, "Usage budget"),
+      el("div", { class: "form2" },
+        field("Limit per run (%)", num("run_limit_pct", t.run_limit_pct || "", { min: 0, max: 100, step: "any", placeholder: "Unlimited" })),
+        field("Limit per week (%)", num("week_limit_pct", t.week_limit_pct || "", { min: 0, max: 100, step: "any", placeholder: "Unlimited" }))),
+      el("p", { class: "hint" }, "Both use percentages of the full weekly quota. The weekly limit covers all runs of this task until the provider resets. Blank or 0 disables a limit. Requires Usage tracking and a weekly window for Claude, Codex or Antigravity. Other sessions can count and delayed readings can overshoot."),
+      chk("adaptive_budget", t.adaptive_budget ?? false, "Allow a one-time extension for unusual spikes"),
+      el("p", { class: "hint" }, "After 20 consistent runs, usage at least twice the median can extend the run by up to 50%. The weekly limit stays fixed."),
       noWaste ? field("How often", sel("repeat", t.repeat, TASK_REPEAT), "One-time switches off at start. Persistent tasks return to the back of the queue. Continuous tasks can repeat between rounds.") : [
         el("h3", {}, "When"),
         el("div", { class: "form2" }, field("Repeat", kind), field("Time zone", inp("timezone", t.timezone))),
@@ -1574,6 +1588,8 @@ function taskBoard(noWaste) {
     sync();
     modal(isNew ? (noWaste ? repeat === "once" ? "New one-time task" : "New persistent task" : "New scheduled task") : `Edit ${t.name}`, f, close => [el("button", { class: "primary", onclick: async () => {
       const d = formData(f);
+      d.run_limit_pct ??= 0;
+      d.week_limit_pct ??= 0;
       if (ag && !matches(d.model)) return toast("Choose a model that matches this quota.", true);
       if (noWaste) d.schedule = "nowaste";
       else {

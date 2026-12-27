@@ -40,6 +40,9 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 
 ## Conventions
 
+- Task budgets use weekly percentage points. Keep the persistent ledger separate from run history.
+  Share raw quota selection with No waste. Never extend the weekly cap or train the median on extended runs.
+
 - No waste uses config task order within each subscription. Keep Antigravity Gemini and 3P rules
   separate, require explicit models and read both windows from the matching raw quota group.
   The Usage display filter must never change which quota a task spends.

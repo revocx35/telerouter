@@ -559,6 +559,10 @@ class AgentRuntime:
                         watch.cancel()
                 entry["reply"] = reply
                 return reply
+            except asyncio.CancelledError:
+                if not self.native and source.kind == "schedule" and a.kind == "claude":
+                    await self.interrupt()
+                raise
             except AgentError as e:
                 entry["reply"] = str(e)
                 raise

@@ -669,6 +669,9 @@ class ScheduledTask(BaseModel):
     machine_id: str = ""              # sessions: where they start (as the machine's SSH user)
     folder: str = "~"                 # sessions: working folder (created if missing)
     session_name: str = ""            # task_session: its tmux session ("" = task-<name>)
+    run_limit_pct: float = Field(default=0, ge=0, le=100)
+    week_limit_pct: float = Field(default=0, ge=0, le=100)
+    adaptive_budget: bool = False
     keep_sessions: int = Field(default=3, ge=1, le=20)        # new_session: the last runs' sessions kept
     context_limit_k: int = Field(default=0, ge=0, le=2000)    # task_session: gentle reminder above this (k tokens)
     # sessions: the model the agent runs on ("" = the machine's new-session model for Claude Code, Hermes' own

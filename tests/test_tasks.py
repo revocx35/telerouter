@@ -497,6 +497,13 @@ def test_tasks_via_the_api(c):
     t = c.post("/api/tasks", json=body, headers=h).json()
     assert t["tmux_name"] == "task-reports" and t["schedule_text"] == "cron 0 8 * * 1-5" and t["next"]
     assert t["where"] == "tmux task-reports on lxc"
+    url = f"/api/tasks/{t['id']}"
+    limits = {"run_limit_pct": 10.5, "week_limit_pct": 25, "adaptive_budget": True}
+    assert c.put(url, json=limits, headers=h).status_code == 200
+    saved = c.get("/api/tasks").json()["tasks"][0]
+    assert all(saved[k] == v for k, v in limits.items())
+    assert c.put(url, json={"week_limit_pct": 101}, headers=h).status_code == 422
+    assert c.put(url, json={"run_limit_pct": -1}, headers=h).status_code == 422
     assert c.post("/api/tasks", json={**body, "name": "Reports"}, headers=h).status_code == 409   # same session
     assert c.post("/api/tasks", json={**body, "cron": "61 * * * *"}, headers=h).status_code == 422
     assert c.post("/api/tasks", json=body).status_code == 403                                  # CSRF

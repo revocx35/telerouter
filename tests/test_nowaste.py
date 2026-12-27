@@ -283,3 +283,15 @@ async def test_saved_order_overrides_previous_runs(tmp_path):
     e.store.config.tasks.reverse()
     assert await tick(e, nw, SAT + 3700) == ["a"]
     assert await tick(e, nw, SAT + 7400) == ["b"]
+
+
+async def test_weekly_budget_skips_exhausted_queue_entry(tmp_path):
+    from telerouter.nowaste import quota_key
+
+    e, nw = setup(tmp_path, ("full", {"week_limit_pct": 10}), ("next", {}))
+    first = e.store.config.tasks[0]
+    e.scheduler.st(first.id)["budgets"] = {quota_key("claude", "a@b"): {"reset": RESET, "week": 10}}
+    e.usage.now = SAT
+    await e.usage.read_limits(True)
+    assert [t.name for t in nw._due(e.store.config.tasks, RESET)] == ["next"]
+    assert len(nw._due(e.store.config.tasks, RESET + 604800)) == 2

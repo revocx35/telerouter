@@ -538,6 +538,17 @@ paths without `..` (quoted; `~` = the SSH user's home).
 
 ### 4.2 Scheduled tasks (`scheduler.py`)
 
+Task POST/PUT accepts `run_limit_pct`, `week_limit_pct` (0–100, default 0) and
+`adaptive_budget` (default false). With either limit on, `budget.py` wraps execution for all
+triggers. It probes the provider on the target SSH connection and shares raw window selection
+with No waste. A per-task ledger in tasks.json tracks weekly deltas by quota group and hashed
+account (SSH source fallback), independent of run retention. The provider reset clears weekly
+spend while an active run keeps its total. An unfinished interval is reconciled on the next
+start. A bounded history of successful measurements drives the optional median adjustment.
+A budget stop cancels the worker, records status `budget` and preserves the final measurement
+when available. Native transports handle cancellation directly. Legacy Claude gets Escape
+under the session lock. A completed reply survives a limit reached during maintenance.
+
 A `ScheduledTask` (config) holds the prompt, the target and the schedule; the run state (next run time,
 the last 20 runs, the task's sessions, the context size it was last reminded at) lives in `/data/tasks.json`,
 so config.json is not rewritten every run. `Scheduler.loop()` ticks every 15 s and starts due runs. One run per

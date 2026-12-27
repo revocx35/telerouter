@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -34,6 +35,31 @@ SESSION_MIN = 10             # % of the short session window that must be left, 
 WEEK_S = 7 * 86400
 GAP_S = 300                  # continuous: at least this between two starts, for runs that find nothing to do
 PAUSE_MAX_S = 7200           # continuous: failed runs in a row wait RETRY_S, then twice as long each time, up to this
+
+
+def quota_key(group: str, account: str) -> str:
+    return hashlib.sha256(f"{group}:{account}".encode()).hexdigest()
+
+
+def quota_group(kind, model):
+    if kind == "antigravity":
+        name = model.lower().rsplit("/", 1)[-1]
+        if name.startswith("gemini"):
+            return "antigravity"
+        if name.startswith(("claude", "gpt")):
+            return "antigravity_3p"
+        return None
+    return kind if kind in ("claude", "codex") else None
+
+
+def quota_windows(prov, windows):
+    if prov in AG_GROUPS:
+        windows = [w for w in windows if w.get("group") == AG_GROUPS[prov]
+                   and (prov != "antigravity_3p" or w["id"].startswith("3p-"))]
+        week = next((w for w in windows if w["kind"] == "weekly"), None)
+    else:
+        week = next((w for w in windows if w["id"] in ("seven_day", "weekly")), None)
+    return week, next((w for w in windows if w["kind"] == "session"), None)
 
 
 def period_start(resets: float, rule: NoWasteRule, tz: str) -> float:
@@ -77,14 +103,7 @@ class NoWaste:
         m = self.engine.store.machine(t.machine_id)
         if t.schedule != "nowaste" or not m:
             return None
-        if m.agent_kind == "antigravity":
-            model = t.model.lower().rsplit("/", 1)[-1]
-            if model.startswith("gemini"):
-                return "antigravity"
-            if model.startswith(("claude", "gpt")):
-                return "antigravity_3p"
-            return None
-        return m.agent_kind if m.agent_kind in PROVIDERS else None
+        return quota_group(m.agent_kind, t.model)
 
     def _source(self, t: ScheduledTask, prov: str) -> str | None:
         m = self.engine.store.machine(t.machine_id)
@@ -132,17 +151,10 @@ class NoWaste:
             info, read = usage.limits.get((source, probe)), usage.read_at.get((source, probe), 0.0)
             if not info or info["error"] or read <= out["read"]:
                 continue
-            windows = info["windows"]
-            if prov in AG_GROUPS:
-                windows = [w for w in windows if w.get("group") == AG_GROUPS[prov]
-                           and (prov != "antigravity_3p" or w["id"].startswith("3p-"))]
-                week = next((w for w in windows if w["kind"] == "weekly"), None)
-            else:
-                week = next((w for w in windows if w["id"] in ("seven_day", "weekly")), None)
+            week, session = quota_windows(prov, info["windows"])
             if not week:
                 out.update(state="no_week", read=read, left=None, resets=None, session_left=None)
                 continue
-            session = next((w for w in windows if w["kind"] == "session"), None)
             if prov in AG_GROUPS and not session:
                 out.update(read=read, state="unknown", left=None, resets=None, session_left=None)
                 continue
@@ -176,6 +188,14 @@ class NoWaste:
         """Tasks that may start now, in saved queue order."""
         e, out = self.engine, []
         for t in tasks:
+            if t.week_limit_pct and (group := self.queue(t)):
+                source = self._source(t, group)
+                probe = "antigravity" if group in AG_GROUPS else group
+                info = e.usage.limits.get((source, probe)) or {}
+                key = quota_key(group, info.get("email", "").lower() or source)
+                ledger = e.scheduler.st(t.id).get("budgets", {}).get(key, {})
+                if ledger.get("reset") == resets and ledger.get("week", 0) >= t.week_limit_pct:
+                    continue
             rt = e.machine_rts.get(t.machine_id)
             if (t.enabled and t.id not in e.scheduler.running and rt and rt.state == "ready"
                     and not (t.repeat == "week" and self._last(t) >= resets - WEEK_S)):

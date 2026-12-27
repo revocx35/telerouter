@@ -275,6 +275,23 @@ work. Each speaker can also turn the thinking beeps off (*Speakers → Beeps whi
 
 ## Scheduled tasks
 
+**Usage budget** is optional for Claude Code, Codex and Antigravity. Enable Usage tracking and
+choose a model with a known quota group for Antigravity. Both limits are percentages of the full
+weekly subscription. With 10% per run and 25% per week, two runs that each use 10% leave
+5% for this task until the provider resets. Blank or zero disables either limit. Manual runs and
+No waste runs count too. History shows measured usage, extensions and stop reasons.
+
+The optional spike adjustment uses the last 20 successful, unextended measurements for this task,
+subscription and model. At least 16 must be within 30% of a positive median. If usage reaches the
+run limit and is at least twice the median, the run gets one extra allowance of up to the median
+or half its limit, whichever is smaller. The weekly cap still applies. A spike can also mean the
+task itself got more expensive. Concurrent activity counts in full toward the weekly cap.
+
+These are best-effort limits. Checks run every 30 seconds (10 near a limit) and when work finishes.
+Provider rounding, reporting delay and work already in progress can cause undercounting or overshoot.
+Missing weekly data blocks a start or interrupts a running task after a retry. Interruption does
+not undo actions already taken.
+
 *Scheduled tasks → New task*: instructions for an agent ("Check my mail and call me if anything is
 urgent") and when to run them: at times of day (on chosen weekdays), every few minutes or hours, once, or a
 cron expression, in a time zone. Each task runs in one of three places:

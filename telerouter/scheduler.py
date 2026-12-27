@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from .agents.runtime import AgentError, Source
+from .budget import Budget, BudgetStop
 from .cron import describe, next_run
 from .models import ScheduledTask, task_slug
 from .store import write_private
@@ -197,9 +198,17 @@ class Scheduler:
     async def _run(self, t: ScheduledTask, run: dict) -> None:
         log.info("task %s: running (%s) in %s", t.name, run["trigger"], run["where"])
         try:
-            reply = await self._execute(t, run)
+            if t.run_limit_pct or t.week_limit_pct:
+                reply = await Budget(self, t, run).execute()
+            else:
+                reply = await self._execute(t, run)
             run.update(status="ok", reply=(reply or "")[:REPLY_MAX])
             log.info("task %s: done: %s", t.name, (reply or "")[:120].replace("\n", " "))
+        except BudgetStop as exc:
+            if run.get("reply"):
+                run.update(status="ok", context_note=f"Context maintenance stopped. {exc}")
+            else:
+                run.update(status="budget", error=str(exc))
         except asyncio.CancelledError:
             run.update(status="error", error="stopped")
             raise
@@ -214,7 +223,7 @@ class Scheduler:
             self._save()
             self.running.pop(t.id, None)
             self._screens(t.id)
-        if t.messages == "always" and run.get("status") in ("ok", "error"):
+        if t.messages == "always" and run.get("status") in ("ok", "error", "budget"):
             await self._send_result(t, run)
 
     async def _send_result(self, t: ScheduledTask, run: dict) -> None:
@@ -224,6 +233,8 @@ class Scheduler:
             return
         if run["status"] == "ok":
             text = run.get("reply", "").strip() or "(the run ended without a summary)"
+        elif run["status"] == "budget":
+            text = run["error"]
         else:
             text = f"The run failed: {run.get('error') or 'unknown error'}"
         try:
@@ -312,6 +323,7 @@ class Scheduler:
         run["session"] = name
         reply = await mrt.ask(name, t.prompt, "", header=self._header(t, run), timeout=timeout)
         if t.target == "task_session" and t.context_limit_k:
+            run["reply"] = (reply or "")[:REPLY_MAX]
             try:
                 await self._context_check(t, mrt, name, run)
             except (AgentError, OSError, asyncio.TimeoutError) as ex:   # never lose the run's own answer
@@ -398,6 +410,9 @@ def _rules(t: ScheduledTask, above: bool = False) -> list[str]:
     """What the agent is told about phoning and messaging the owner after a run."""
     task = "the task above" if above else "the task"
     out = []
+    if t.run_limit_pct or t.week_limit_pct:
+        out.append(f"Weekly quota limits for this task (0 means off): {t.run_limit_pct:g}% per run, "
+                   f"{t.week_limit_pct:g}% total per week. Save progress incrementally in case of interruption")
     if t.calls == "task" and t.messages == "task":
         out.append(f"Don't phone, message or announce anything about this run unless {task} asks you to")
     elif t.calls == "task":

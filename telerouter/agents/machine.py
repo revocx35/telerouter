@@ -832,7 +832,13 @@ class MachineRuntime:
             if self.machine.agent_kind in ("codex", "antigravity"):
                 raise AgentError(f"only native {self.machine.agent_kind} sessions accept messages")
             if self.machine.agent_kind == "claude":
-                return await self._ask_claude(session, prompt, nonce, timeout)
+                try:
+                    return await self._ask_claude(session, prompt, nonce, timeout)
+                except asyncio.CancelledError:
+                    if header:
+                        with contextlib.suppress(Exception):
+                            await self._sh(self._tmux("send-keys", "-t", f"={session}:", "Escape"))
+                    raise
             events = await self._hermes_events()
             if events:
                 return await self._ask_hermes(session, prompt, nonce, timeout, events)

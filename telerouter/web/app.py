@@ -1147,6 +1147,12 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
 
     # -- scheduled tasks ----------------------------------------------------------------------------------
     def check_task(t: ScheduledTask) -> None:
+        if t.run_limit_pct or t.week_limit_pct:
+            from ..budget import BudgetStop, target
+            try:
+                target(store, t)
+            except BudgetStop as exc:
+                raise HTTPException(422, str(exc)) from None
         if t.target == "agent":
             if t.agent_id and not store.agent(t.agent_id) or not t.agent_id and not store.default_agent():
                 raise HTTPException(422, "pick the agent")
