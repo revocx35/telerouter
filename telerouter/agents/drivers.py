@@ -112,7 +112,7 @@ Never call anyone the person didn't ask you to call.
   that question (number digit by digit), end your turn, and when their next message says yes, repeat the call
   with approval=<id>. Their yes must come in a new message after the question, never assume it.
 """
-        if agent.native or agent.kind == "codex":
+        if agent.native or agent.kind in ("codex", "antigravity"):
             text += "- On explicit request use reset_context with compact to keep a summary, or clear for a fresh conversation.\n"
         else:
             text += """- Your context size is shown in request headers ("context 112k tokens"); context_status tells it too.
@@ -462,5 +462,5 @@ print("ok" + (" (config.yaml updated)" if changed else ""))
 
 
 def make_driver(agent: Agent, dir_: str, workdir: str, mcp_url: str) -> Driver:
-    cls = {"claude": ClaudeDriver, "hermes": HermesDriver, "codex": Driver}[agent.kind]
+    cls = {"claude": ClaudeDriver, "hermes": HermesDriver, "codex": Driver, "antigravity": Driver}[agent.kind]
     return cls(agent, dir_, workdir, mcp_url)

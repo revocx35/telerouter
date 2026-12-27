@@ -407,11 +407,11 @@ only to speaker and phone turns on that base. The session, lock, approvals and h
 ### Native sessions (0.40)
 
 `Agent.native` selects structured requests for voice, calls, chat and agent tasks. `Machine.native`
-selects them for new sessions including the scheduler and Sessions API. Codex always uses this path.
-`agents/native.py` runs one process on a pinned SSH channel per turn, preserving the reverse MCP tunnel
-for managed agents. Claude reads stdin and emits stream-json, Codex uses App Server JSON-RPC, and Hermes
-uses ACP. Only final answers are returned. Session IDs live in Agent.session_uuid or a private
-`sessions-<machine digest>.json` registry in the data directory. API sessions use unique internal names
+selects them for new sessions including the scheduler and Sessions API. Codex and Antigravity always use
+this path. `agents/native.py` runs one process on a pinned SSH channel per turn, preserving the reverse
+MCP tunnel for managed agents. Claude reads stdin and emits stream-json, Codex uses App Server JSON-RPC,
+and Hermes (`hermes acp`) and Antigravity (`agy acp`) use ACP. Only final answers are returned. Session IDs
+live in Agent.session_uuid or a private `sessions-<machine digest>.json` registry in the data directory. API sessions use unique internal names
 and stay out of Contacts. AgentRuntime and MachineRuntime serialize turns per conversation. Unknown
 outcomes are surfaced without retries. Native clear discards the saved id and summary.
 Cancellation requests interruption, without guaranteeing that a remote tool has stopped.

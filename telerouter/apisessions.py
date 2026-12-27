@@ -228,7 +228,7 @@ class ApiSessions:
         root = m.api_codex_root if m.agent_kind == "codex" else ""
         folder = " ".join(body.folder.split()) or f"{root or '~/telerouter-api'}/{name}"
         sid = "s_" + secrets.token_hex(6)
-        native = getattr(m, "native", False) or m.agent_kind == "codex" or (m.agent_kind == "hermes" and bool(names))
+        native = getattr(m, "native", False) or m.agent_kind in ("codex", "antigravity") or (m.agent_kind == "hermes" and bool(names))
         r = {"target": f"api-{sid}" if native else name, "native": native, "id": sid, "token_id": tok.id, "app": tok.name, "machine_id": m.id, "machine": m.name, "name": name,
              "folder": folder, "state": "starting", "reply": "", "error": "", "turns": 0, "created": time.time(),
              "updated": time.time(), "mcp_servers": names, "files_dir": "", "model": body.model}

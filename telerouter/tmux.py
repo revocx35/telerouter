@@ -30,12 +30,13 @@ NEW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
 WORKDIR_RE = re.compile(r"^~?[A-Za-z0-9_./ -]{0,200}$")
 
 # AI agents worth naming in the session list (the tmux pane's own command is often a shell or node)
-AGENT_BINS = ("claude", "hermes", "codex", "opencode", "aider", "gemini", "cursor-agent")
+AGENT_BINS = ("claude", "hermes", "codex", "agy", "opencode", "aider", "gemini", "cursor-agent")
 # agents that hide behind an interpreter: Hermes starts as `python3 -I -c <launcher> chat ...` with its
 # checkout on sys.path, so the binary name is not in the command line
 AGENT_HINTS = (("hermes_cli", "hermes"), ("hermes-agent", "hermes"), ("claude-code", "claude"),
                ("@anthropic-ai/claude", "claude"))
-AGENT_LABELS = {"claude": "Claude Code", "hermes": "Hermes", "codex": "Codex", "opencode": "OpenCode",
+AGENT_LABELS = {"claude": "Claude Code", "hermes": "Hermes", "codex": "Codex", "agy": "Antigravity",
+                "antigravity": "Antigravity", "opencode": "OpenCode",
                 "aider": "Aider", "gemini": "Gemini CLI", "cursor-agent": "Cursor agent"}
 SHELLS = ("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "nu")
 

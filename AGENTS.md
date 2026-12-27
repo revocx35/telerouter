@@ -70,7 +70,8 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
   the old session ID. Failed maintenance must preserve the run result.
 - Native providers share agents/native.py through AgentRuntime and MachineRuntime. Keep request text
   and credentials out of argv and errors. Never replay a disconnected turn. Test correlation, cancellation,
-  history replay and machine session ownership in tests/test_native.py. Codex always uses native mode.
+  history replay and machine session ownership in tests/test_native.py. Codex and Antigravity (`agy acp`)
+  always use native mode.
 - Legacy terminal agent kinds: a `Driver` subclass in `agents/drivers.py` (files, launch script, prompt text,
   start-up dialogs) and event matching in `AgentRuntime._on_event`.
 - Classroom tools (0.27) live in `classroom.define_tools()` (registered right after Gmail's), scope `classroom`, visibility

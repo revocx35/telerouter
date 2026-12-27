@@ -243,7 +243,7 @@ class Scheduler:
             return f"{a.name if a else 'the agent'}'s conversation"
         m = store.machine(t.machine_id)
         mname = m.name if m else "?"
-        if m and (getattr(m, "native", False) or m.agent_kind == "codex"):
+        if m and (getattr(m, "native", False) or m.agent_kind in ("codex", "antigravity")):
             return f"{t.tmux_name} on {mname}" if t.target == "task_session" else f"a new session on {mname}"
         if t.target == "task_session":
             return f"tmux {t.tmux_name} on {mname}"

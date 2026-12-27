@@ -96,7 +96,7 @@ class AgentRuntime:
     # -- lifecycle --------------------------------------------------------------------------
     @property
     def native(self):
-        return self.agent.native or self.agent.kind == "codex"
+        return self.agent.native or self.agent.kind in ("codex", "antigravity")
 
     def start(self) -> None:
         if not self._task:
@@ -161,7 +161,8 @@ class AgentRuntime:
         self.home = (await self._sh('printf %s "$HOME"', check=True)).strip()
         if not self.home.startswith("/"):
             raise AgentError("could not read $HOME on the agent host")
-        commands = a.kind if self.native else "tmux " + a.kind
+        binary = "agy" if a.kind == "antigravity" else a.kind
+        commands = binary if self.native else "tmux " + binary
         missing = (await self._sh(
             f'{_paths()}; for c in {commands}; do '
             'command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done')).strip()
@@ -433,9 +434,9 @@ class AgentRuntime:
                 servers["telerouter"]["http_headers"] = {"Authorization": "Bearer " + token}
             for i, extra in enumerate(self.driver.extra_servers):
                 if not extra.auto_approve:
-                    raise AgentError("Native Codex and Hermes cannot prompt for extra MCP approval")
+                    raise AgentError("Native Codex, Hermes and Antigravity cannot prompt for extra MCP approval")
                 if extra.tls_ca:
-                    raise AgentError("Native Codex and Hermes require host trust for extra MCP certificates")
+                    raise AgentError("Native Codex, Hermes and Antigravity require host trust for extra MCP certificates")
                 servers[extra.name] = {"url": extra.url}
                 if extra.token and a.kind == "codex":
                     servers[extra.name]["bearer_token_env_var"] = f"TR_EXTRA_{i}"
@@ -452,7 +453,7 @@ class AgentRuntime:
                 limit = voice.context_limit_k
         if a.kind == "hermes" and a.hermes_provider and model and ":" not in model:
             model = a.hermes_provider + ":" + model
-        if a.kind == "hermes":
+        if a.kind in ("hermes", "antigravity"):
             prompt = voice_instructions(a) + "\n\n" + prompt
         self.active = Session(a.kind, self.driver.workdir, self._remember, sid=a.session_uuid,
                               model=model, effort=effort, permissions=a.permission_mode,

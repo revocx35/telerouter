@@ -62,7 +62,7 @@ async def test_fail_closed_no_replay(event):
     proc.stdin.write.assert_called_once()
 
 
-@pytest.mark.parametrize("kind,method", [("hermes", "session/cancel"), ("codex", "turn/interrupt")])
+@pytest.mark.parametrize("kind,method", [("hermes", "session/cancel"), ("antigravity", "session/cancel"), ("codex", "turn/interrupt")])
 async def test_interrupt(kind, method):
     conn, proc = connection()
     s = Session(kind, "/tmp", Mock(), sid="sid")
@@ -217,10 +217,10 @@ async def test_native_compaction_keeps_old_id_on_failure_and_seeds_once(tmp_path
     assert not record["sid"] and not record["summary"]
 
 
-@pytest.mark.parametrize("kind", ["codex", "hermes"])
+@pytest.mark.parametrize("kind", ["codex", "hermes", "antigravity"])
 async def test_job_model_rejected_without_prompt_or_secret(kind):
     events = [result(1)]
-    if kind == "hermes":
+    if kind in ("hermes", "antigravity"):
         events.append(result(2, sessionId="h"))
     conn, proc = connection(*events, {"id": len(events)+1, "error": {"message": "private"}})
     session = Session(kind, "/tmp", Mock(), model="provider:model", files="/job", job_servers=["adm"])
@@ -267,7 +267,7 @@ async def test_codex_cached_api_models(tmp_path):
     rt._sh.assert_awaited_once()
 
 
-@pytest.mark.parametrize("kind", ["codex", "hermes"])
+@pytest.mark.parametrize("kind", ["codex", "hermes", "antigravity"])
 async def test_native_job_restart_keeps_tools(tmp_path, kind):
     engine = SimpleNamespace(store=SimpleNamespace(dir=tmp_path), merge_tmux_sessions=Mock())
     machine = Machine(name="job", host="test", username="tester", agent_kind=kind,
@@ -392,3 +392,55 @@ def test_voice_routing_preserves_speaker_and_nonvoice_defaults(tmp_path):
     assert store.default_agent() == base
     speaker.agent_id = base.id
     assert store.agent_for_speaker(speaker) == base
+
+
+async def test_antigravity_acp_session_mode_effort_and_resume():
+    usage = {"method": "session/update", "params": {"sessionId": "ag1", "update": {
+        "sessionUpdate": "usage_update", "used": 12345}}}
+    conn, proc = connection(result(1), result(2, sessionId="ag1"), result(3), result(4), result(5),
+                            usage, chunk("hello ", "ag1"), chunk("world", "ag1"),
+                            result(6, stopReason="end_turn"))
+    saved = []
+    s = Session("antigravity", "/tmp", saved.append, model="gemini-4-neon", effort="medium", permissions="auto")
+    assert "exec agy acp" in s.command()
+    assert "--dangerously-skip-permissions" not in s.command()
+    assert await s.ask(conn, "hi", 3) == "hello world"
+    assert saved == ["ag1"] and s.tokens == 12345
+    sent = [json.loads(c.args[0]) for c in proc.stdin.write.call_args_list]
+    assert [m["method"] for m in sent] == [
+        "initialize", "session/new", "session/set_model", "session/set_mode",
+        "session/set_config_option", "session/prompt"]
+    assert sent[3]["params"] == {"sessionId": "ag1", "modeId": "auto"}
+    assert sent[4]["params"] == {"sessionId": "ag1", "configId": "thought_level", "value": "medium"}
+    assert Agent(name="A", kind="antigravity").model == ""
+    assert "--dangerously-skip-permissions" in Session("antigravity", "/tmp", Mock(), permissions="bypassPermissions").command()
+
+    # Model with explicit thinking-level suffix keeps its own level instead of overwriting with effort.
+    conn2, proc2 = connection(result(1), chunk("old", "ag1"), result(2), result(3),
+                              chunk("resumed", "ag1"), result(4, stopReason="end_turn"))
+    s2 = Session("antigravity", "/tmp", Mock(), sid="ag1", model="gemini-4-neon-xhigh", effort="medium")
+    assert await s2.ask(conn2, "next", 3) == "resumed"
+    sent2 = [json.loads(c.args[0])["method"] for c in proc2.stdin.write.call_args_list]
+    assert sent2 == ["initialize", "session/load", "session/set_model", "session/prompt"]
+
+
+async def test_antigravity_one_time_permission():
+    events = SimpleNamespace(activity=AsyncMock(), approve=AsyncMock(return_value=True))
+    s = Session("antigravity", "/tmp", Mock(), sid="ag1", events=events)
+    s.proc, s.live = Mock(), True
+    await s.event(dict(id=7, method="session/request_permission",
+                       params=dict(sessionId="ag1", toolCall={"rawInput": {"CommandLine": "ls -la"}, "title": "ls -la"},
+                                   options=[dict(kind="allow_always", optionId="always"),
+                                            dict(kind="allow_once", optionId="once")])))
+    assert json.loads(s.proc.stdin.write.call_args.args[0])["result"]["outcome"]["optionId"] == "once"
+    events.approve.assert_awaited_once_with("antigravity", "Run ls -la")
+
+
+async def test_antigravity_cached_api_models(tmp_path):
+    rt = MachineRuntime(SimpleNamespace(store=SimpleNamespace(dir=tmp_path)),
+                        Machine(name="Antigravity", host="test", username="tester", agent_kind="antigravity"))
+    rt.state = "ready"
+    rt._sh = AsyncMock(return_value="gemini-4-neon-high\tGemini Neon (High)\n-bad\tBad\ngemini-helium-low\tGemini Helium (Low)\n")
+    assert await rt.api_models() == (["gemini-4-neon-high", "gemini-helium-low"], "")
+    assert await rt.api_models() == (["gemini-4-neon-high", "gemini-helium-low"], "")
+    rt._sh.assert_awaited_once()

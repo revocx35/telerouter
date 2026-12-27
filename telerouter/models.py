@@ -314,7 +314,7 @@ class ExternalMcpServer(ExtraMcpServer):
         return list(dict.fromkeys(v))
 
 
-AgentKind = Literal["claude", "hermes", "codex"]
+AgentKind = Literal["claude", "hermes", "codex", "antigravity"]
 
 
 class Machine(BaseModel):

@@ -400,7 +400,8 @@ class MachineRuntime:
             inner = ""
         else:
             launch = (self.launch_command(name) if kind == m.agent_kind
-                      else ("hermes" if kind == "hermes" else "claude -n " + ssh.q(name)))
+                      else ("hermes" if kind == "hermes" else "agy" if kind == "antigravity"
+                            else "claude -n " + ssh.q(name)))
             inner = f'{_paths()}; {launch}; echo; echo "the agent exited"; exec "${{SHELL:-sh}}" -l'
         out = await self._sh(f"{tmuxmod.mkdir_cmd(folder)} && {tmuxmod.new_session_cmd(name, folder, inner)} "
                              f"&& printf ok 2>&1", timeout=30)
@@ -450,6 +451,8 @@ class MachineRuntime:
         m = self.machine
         if m.agent_kind == "codex":
             return "codex" + (" --model " + ssh.q(model) if model else "")
+        if m.agent_kind == "antigravity":
+            return "agy" + (" --model " + ssh.q(model) if model else "")
         if m.agent_kind == "hermes":     # only an explicit request: the machine's model field has always been Claude's
             if not model:
                 return "hermes"
@@ -492,7 +495,7 @@ class MachineRuntime:
             raise AgentError(f"{m.name} is not reachable ({self.state}{': ' + self.error if self.error else ''})")
         if name in self.managed or any(x["name"] == name for x in await self.list_sessions()):
             raise AgentError(f"a session called {name} already exists on {m.name}")
-        if m.native or m.agent_kind == "codex" or (by_api and job_servers and m.agent_kind == "hermes"):
+        if m.native or m.agent_kind in ("codex", "antigravity") or (by_api and job_servers and m.agent_kind == "hermes"):
             if job_servers and m.agent_kind != "claude":
                 check = "python3 -I " + ssh.q(files_dir + "/session_mcp.py") + " --check"
                 if (await self._sh(check, timeout=30)).strip() != "ok":
@@ -659,6 +662,11 @@ class MachineRuntime:
                  " (same conversation)" if sid else "")
         return f"restarted on {model or 'the default model'}" + (", same conversation" if sid else "")
 
+    async def antigravity_models(self) -> list[str]:
+        out = await self._sh(f"{_paths()}; agy models 2>/dev/null", timeout=15)
+        found = [ln.split()[0] for ln in out.splitlines() if ln.strip()]
+        return list(dict.fromkeys(x for x in found if model_ok(x)))[:MODELS_MAX]
+
     async def codex_models(self):
         raw = await self._sh("python3 -I -c " + ssh.q(CODEX_MODELS), timeout=2)
         found, default = json.loads(raw or '[[], ""]')
@@ -674,6 +682,9 @@ class MachineRuntime:
             models = await self.list_models()
             provider, model = await self.hermes_default_model()
             self._api_default = f"{provider}:{model}" if provider and model else model
+        elif m.agent_kind == "antigravity":
+            models = await self.list_models()
+            self._api_default = m.new_session_model
         else:
             models, default = await self.codex_models()
             self._models = (time.time(), models)
@@ -683,13 +694,27 @@ class MachineRuntime:
 
     async def list_models(self, kind=None) -> list[str]:
         """Model names to offer for new sessions: Claude Code's from CLAUDE_MODELS, Hermes' from its own cached
-        provider lists ("provider:model"). Cached for 10 minutes; [] when Hermes' list cannot be read."""
+        provider lists ("provider:model"), Antigravity's from `agy models`. Cached for 10 minutes."""
         kind = kind or self.machine.agent_kind
         if kind == "codex":
             try:
                 return (await self.codex_models())[0] if self.state == "ready" else []
             except (AgentError, OSError, TimeoutError, ValueError):
                 return []
+        if kind == "antigravity":
+            at, cached = self._models if kind == self.machine.agent_kind else (0, [])
+            if cached and time.time() - at < MODELS_TTL:
+                return cached
+            if self.state != "ready":
+                return cached
+            try:
+                models = await self.antigravity_models()
+            except (AgentError, OSError, asyncio.TimeoutError, ValueError) as e:
+                log.info("[%s] Antigravity's model list could not be read: %s", self.machine.name, _short(e))
+                return cached
+            if kind == self.machine.agent_kind:
+                self._models = (time.time(), models)
+            return models
         if kind != "hermes":
             return list(CLAUDE_MODELS)
         at, cached = self._models if kind == self.machine.agent_kind else (0, [])
@@ -804,8 +829,8 @@ class MachineRuntime:
                 record["tokens"] = turn.tokens or record.get("tokens", 0) + max(1, (len(prompt) + len(answer)) // 3)
                 self._save_sessions()
                 return answer
-            if self.machine.agent_kind == "codex":
-                raise AgentError("only native Codex sessions accept messages")
+            if self.machine.agent_kind in ("codex", "antigravity"):
+                raise AgentError(f"only native {self.machine.agent_kind} sessions accept messages")
             if self.machine.agent_kind == "claude":
                 return await self._ask_claude(session, prompt, nonce, timeout)
             events = await self._hermes_events()

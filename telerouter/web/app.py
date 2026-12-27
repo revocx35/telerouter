@@ -147,7 +147,7 @@ class TmuxSend(BaseModel):
 class TmuxNew(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     folder: str = Field(default="~", max_length=200)
-    run: Literal["agent", "claude", "hermes", "shell"] = "agent"
+    run: Literal["agent", "claude", "hermes", "antigravity", "shell"] = "agent"
 
 
 class MemFolder(BaseModel):
@@ -969,9 +969,9 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     async def set_voice_agent(body: VoiceAgent):
         if body.agent_id:
             a = find(cfg.agents, body.agent_id)
-            if not a.enabled or not (a.native or a.kind == "codex"):
+            if not a.enabled or not (a.native or a.kind in ("codex", "antigravity")):
                 raise HTTPException(422, "Choose an enabled native agent")
-            if (a.kind == "hermes" and body.effort) or (a.kind == "codex" and body.effort == "max"):
+            if (a.kind == "hermes" and body.effort) or (a.kind in ("codex", "antigravity") and body.effort == "max"):
                 raise HTTPException(422, "Unsupported effort for this agent")
         cfg.voice_agent = body if body.agent_id else VoiceAgent()
         store.save()
@@ -1019,7 +1019,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         rt = engine.machine_rts.get(mid)
         found = await rt.list_models() if rt else (list(CLAUDE_MODELS) if m.agent_kind == "claude" else [])
         used = [x.model for x in cfg.tasks if x.machine_id == mid and x.target != "agent" and x.model]
-        if m.new_session_model and m.agent_kind == "claude":
+        if m.new_session_model and m.agent_kind in ("claude", "antigravity"):
             used.append(m.new_session_model)
         return {"agent_kind": m.agent_kind, "models": list(dict.fromkeys(used + found)),
                 "complete": bool(found) or m.agent_kind == "claude"}
@@ -1519,7 +1519,7 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
             new.session_uuid = ""
             new.context_summary = ""
         if cfg.voice_agent.agent_id == aid and (
-                not new.enabled or new.kind != a.kind or not (new.native or new.kind == "codex")):
+                not new.enabled or new.kind != a.kind or not (new.native or new.kind in ("codex", "antigravity"))):
             cfg.voice_agent = VoiceAgent()
         replace(cfg.agents, new)
         store.save()

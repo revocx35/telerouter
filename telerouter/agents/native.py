@@ -32,7 +32,10 @@ class Session:
 
     def command(self):
         args = {"codex": ["codex", "app-server"], "hermes": ["hermes", "acp"],
+                "antigravity": ["agy", "acp"],
                 "claude": ["claude", "-p", "--output-format", "stream-json", "--verbose"]}[self.kind]
+        if self.kind == "antigravity" and not self.summarizing and self.permissions == "bypassPermissions":
+            args += ["--dangerously-skip-permissions"]
         prefix = f"{_paths()}; cd {shlex.quote(self.cwd)} || exit 1; "
         if self.kind == "codex" and self.api_workspace:
             prefix += f'[ "$(pwd -P)" = {shlex.quote(self.cwd)} ] || exit 1; '
@@ -115,7 +118,7 @@ class Session:
         with contextlib.suppress(Exception):
             if self.kind == "codex" and self.turn:
                 self.send("turn/interrupt", {"threadId": self.sid, "turnId": self.turn}, self.seq + 1)
-            elif self.kind == "hermes" and self.sid:
+            elif self.kind in ("hermes", "antigravity") and self.sid:
                 self.send("session/cancel", {"sessionId": self.sid})
             else:
                 self.proc.terminate()
@@ -208,18 +211,21 @@ class Session:
                 action = ("Run " if "commandExecution" in method else "Write under ") + str(detail)
                 ok = bool(detail) and await self.approve(action)
                 result = {"decision": "accept" if ok else "decline"}
-            elif (self.kind == "hermes" and self.live and p.get("sessionId") == self.sid
+            elif (self.kind in ("hermes", "antigravity") and self.live and p.get("sessionId") == self.sid
                   and method == "session/request_permission"):
                 call = p["toolCall"]
-                command = (call.get("rawInput") or {}).get("command")
+                raw = call.get("rawInput") or {}
+                command = raw.get("command") or raw.get("CommandLine")
+                path = raw.get("file_path") or raw.get("Path") or raw.get("path")
+                detail = ("Run " + str(command)) if command else str(call.get("title") or path or "")
                 option = next((o["optionId"] for o in p["options"] if o["kind"] == "allow_once"), None)
-                ok = option and command and await self.approve("Run " + str(command))
+                ok = option and detail and await self.approve(detail)
                 result = {"outcome": {"outcome": "selected", "optionId": option} if ok else {"outcome": "cancelled"}}
             else:
                 raise AgentError(f"{self.kind} requires unsupported interactive approval")
             self.write({"jsonrpc": "2.0", "id": msg["id"], "result": result})
             return
-        if self.kind == "hermes":
+        if self.kind in ("hermes", "antigravity"):
             update = p.get("update", {})
             if self.live and p.get("sessionId") == self.sid:
                 if update.get("sessionUpdate") == "tool_call":
@@ -301,12 +307,20 @@ class Session:
             self.save((await self.rpc("session/new", **opts))["sessionId"])
         if self.model:
             await self.rpc("session/set_model", sessionId=self.sid, modelId=self.model)
+        if self.kind == "antigravity":
+            mode = {"acceptEdits": "accept-edits", "auto": "auto", "plan": "plan"}.get(self.permissions)
+            if mode and not self.summarizing:
+                await self.rpc("session/set_mode", sessionId=self.sid, modeId=mode)
+            if self.effort in ("low", "medium", "high", "xhigh") and not self.model.endswith(
+                    ("-low", "-medium", "-high", "-xhigh")):
+                await self.rpc("session/set_config_option", sessionId=self.sid,
+                               configId="thought_level", value=self.effort)
         self.parts.clear()  # load can replay previous turns
         self.live = True
         result = await self.rpc("session/prompt", sessionId=self.sid,
                                 prompt=[{"type": "text", "text": prompt}])
         if result["stopReason"] != "end_turn":
-            raise AgentError("Hermes turn did not complete")
+            raise AgentError(f"{self.kind} turn did not complete")
         return "".join(self.parts).strip() or "(no text reply)"
 
 

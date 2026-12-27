@@ -609,7 +609,7 @@ class McpServer:
             agent = e.store.agent(tok.agent_id) if tok.agent_id else None
             if agent:
                 m = e.store.machine(agent.machine_id)
-                native = agent.native or agent.kind == "codex"
+                native = agent.native or agent.kind in ("codex", "antigravity")
                 footer = footer_text(agent.kind if native else agent.session_name, m.name if m else "", agent.name, native)
             else:
                 footer = f"— {tok.name}"
