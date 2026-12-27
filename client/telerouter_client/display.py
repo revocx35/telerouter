@@ -631,7 +631,7 @@ def _sse(ev: dict) -> bytes:
     # Old kiosk pages compare this SSE list on reconnect to decide whether to reload.
     # Add a page revision only to that cache key, never to the CSP origins.
     if "frames" in ev:
-        ev = dict(ev, frames=[*ev["frames"], "ui-0.22.2"])
+        ev = dict(ev, frames=[*ev["frames"], "ui-0.22.3"])
     return b"data: " + json.dumps(ev, separators=(",", ":")).encode() + b"\n\n"
 
 
@@ -750,11 +750,14 @@ body.active #home { opacity:0; }
 .day-list .cal-x { white-space:normal; overflow-wrap:anywhere; }
 .day-list .cal-x small { display:block; margin:0; }
 .day-list .cal-t { width:6.5em; }
-.us-tabs { flex:none; display:flex; gap:.4em; }
-.us-toggle { flex:1; min-width:0; min-height:56px; touch-action:none; color:var(--fg); user-select:none; }
+.us-footer { display:flex; flex:none; align-items:center; justify-content:space-between; gap:.4em; flex-wrap:wrap; }
+.us-footer[hidden] { display:none; }
+.us-tabs { display:flex; gap:.4em; margin-left:auto; }
+.us-toggle { position:relative; min-width:96px; min-height:36px; font-size:.9em; touch-action:none; color:var(--fg); user-select:none; }
+.us-toggle::after { content:""; position:absolute; inset:-4px 0; }
 .us-toggle[aria-pressed="true"] { background:var(--accent); color:var(--bg); }
 .us-content { flex:1; min-height:0; display:flex; flex-direction:column; gap:.5em; overflow:auto; }
-.us-content strong { font-size:.9em; font-weight:500; color:var(--dim); }
+.us-content strong, .us-footer strong { font-size:.9em; font-weight:500; color:var(--dim); }
 .us-summary { display:flex; flex-wrap:wrap; gap:.25em 1em; justify-content:space-between; }
 .us-summary .us-head { gap:.3em; font-size:.9em; }
 .us-summary .us-head small { display:block; }
@@ -1476,7 +1479,7 @@ JS = r"""
 
   function usageSection(p, root, box) {
     var frame = el("div", "wrap"), wrap = el("div", "us-content"), last = "", limits = p.usage_show === "limits";
-    var caption = el("strong", ""), tabs = el("div", "us-tabs");
+    var caption = el("strong", ""), tabs = el("div", "us-tabs"), footer = el("div", "us-footer");
     frame.style.fontSize = p.font_size + "vh";
     frame.appendChild(wrap);
     box.appendChild(frame);
@@ -1501,7 +1504,9 @@ JS = r"""
         };
         tabs.appendChild(button);
       });
-      frame.appendChild(tabs);
+      footer.appendChild(caption);
+      footer.appendChild(tabs);
+      frame.appendChild(footer);
     }
     function update() {
       var u = usage[p.id] || { enabled: true, accounts: null, history: null }, now = Date.now();
@@ -1509,9 +1514,9 @@ JS = r"""
       if (sig === last) return;
       last = sig;
       wrap.textContent = "";
-      if (tabs.children.length) tabs.style.display = u.enabled ? "" : "none";
+      footer.hidden = !u.enabled;
       if (!u.enabled) { wrap.appendChild(el("div", "us-note", "Usage tracking is off in telerouter.")); return; }
-      wrap.appendChild(caption);
+      if (!tabs.children.length) wrap.appendChild(caption);
       var h = u.history;
       if (tabs.children.length) {
         tabs.children[0].setAttribute("aria-pressed", String(!limits));

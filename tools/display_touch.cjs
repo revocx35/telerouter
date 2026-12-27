@@ -74,7 +74,7 @@ const { chromium } = require("playwright-core"),
     const history = page.getByRole("button", { name: "History" });
     assert.equal(await limits.evaluate((b) => getComputedStyle(b).cursor), "none");
     const rect = await limits.boundingBox();
-    assert(rect.y > 300 && rect.width > 200);
+    assert(rect.y > 300 && rect.width >= 90 && rect.width <= 110 && rect.height <= 40);
     await tap(".us-chart svg");
     await page.waitForSelector(".us-cols");
     await history.tap();
@@ -82,6 +82,9 @@ const { chromium } = require("playwright-core"),
     await page.mouse.down();
     assert.equal(await limits.getAttribute("aria-pressed"), "true");
     await page.mouse.up();
+    await history.tap();
+    await page.touchscreen.tap(rect.x + 20, rect.y - 2);
+    assert.equal(await limits.getAttribute("aria-pressed"), "true");
     await history.tap();
     await limits.tap();
     await limits.click();

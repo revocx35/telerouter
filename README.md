@@ -197,7 +197,7 @@ and drag/resize them:
 - **Usage (Claude Code, Codex, Antigravity)** (server 0.45, client 0.19) - what is left of each subscription's limits with the time
   until they reset and a mark where an even pace would be, and/or cost and tokens of the past 24 hours, 7, 30 or 90 days
   with a chart. On client 0.22 or later, combined sections open on history. Use the **History** and **Limits** buttons
-  below the graph (0.22.2) or tap the panel outside the plot to switch views. Tap the plot to inspect the closest hour or day
+  below the graph (0.22.3) or tap the panel outside the plot to switch views. Tap the plot to inspect the closest hour or day
   for all providers. Tap the same point again to open limits in combined sections or restore totals in history-only sections. Same numbers as the **Usage** page, which must be turned on. Limits are read every 10 minutes while the
   screen is connected. The screen never gets the account's email, machine names or models.
 
