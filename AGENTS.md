@@ -495,11 +495,18 @@ helpers (SIP phone, fake agent, e2e). The full code map is in ARCHITECTURE.md §
   Check the physical path and effective sandbox on both start and resume. Do not change voice, task or
   ordinary Codex permissions. Hermes' SSH account is its filesystem boundary.
 
-## Status (v0.49.0, 2026-12-26)
+## Status (v0.50.0, 2026-12-27)
 
 Releases: tag `vX.Y.Z` -> CI builds multi-arch `ghcr.io/revocx35/telerouter:X.Y.Z` and `:X.Y`; prod follows
 `TELEROUTER_VERSION=<major.minor>` (CLAUDE.local.md). Commit as `97547472+revocx35@users.noreply.github.com`, run the
 leak check (gitleaks + git grep over history) before every push.
+
+0.50.0 + client 0.21.0 (2026-12-27, owner: "add antigravity to telerouters usage tracking also add an option to limit
+what it shows so i can select it to only show gemini usage"): Antigravity token history (`usage_scan.py` reads
+`transcript.jsonl` from `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain`, and T3 Code's
+`antigravity-acp/brain`) and subscription limits (`agy usage --json`), LiteLLM `gemini` prices, smart display support
+(`client 0.21.0`), and `config.usage.antigravity_gemini_only` (`PUT /api/usage/options`, Providers menu toggle).
+`uWaste()` keeps its own `U_WASTE_ORDER = ["codex", "claude"]`. 522 tests pass. ARCHITECTURE §4.6.
 
 0.49.0 (2026-12-26, owner: "add an continuous task option to no waste tasks ... for example make an video and upload to my yt
 channel ... select how many no waste tasks can run at the same time"): `repeat: "continuous"` and `NoWasteRule.concurrent`

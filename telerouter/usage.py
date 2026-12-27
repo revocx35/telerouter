@@ -1,11 +1,12 @@
-"""Usage: what Claude Code and Codex used on the machines telerouter reaches over SSH, and what is left of the
-subscription limits.
+"""Usage: what Claude Code, Codex and Antigravity used on the machines telerouter reaches over SSH, and what is left
+of the subscription limits.
 
 * History: usage_scan.py runs on each host and sends the token counts of changed session files. They are kept in
   /data/usage.db (0600), so they outlive the session files (Claude Code deletes its own after 30 days). A message is
   stored under its own id: reading a file again, or finding it in a resumed session, never counts it twice.
-* Limits: both CLIs report their account's limits without running a model (Claude Code's `get_usage` control
-  request, Codex's `account/rateLimits/read`). Read when someone looks at them, and by nowaste.py while no waste tasks are on.
+* Limits: each CLI reports its account's limits without running a model (Claude Code's `get_usage` control request,
+  Codex's `account/rateLimits/read`, Antigravity's `agy usage --json`). Read when someone looks at them, and by
+  nowaste.py while no waste tasks are on.
 * Off until the owner turns it on, because it reads files on other hosts and fetches a public price table.
 """
 
@@ -45,7 +46,7 @@ LIMITS_FRESH = 300
 LIMITS_MIN = 10
 PROBE_TIMEOUT = 45
 MAX_LINE = 4 << 20
-PROVIDERS = ("claude", "codex")
+PROVIDERS = ("claude", "codex", "antigravity")
 SPEEDS = ("standard", "fast", "ultrafast")
 HOUR = 3_600_000
 WEEK_MINS = 7 * 24 * 60
@@ -293,6 +294,66 @@ def codex_limits(account: dict, limits: dict) -> dict:
     return out if out["windows"] else out | {"error": "No limits reported."}
 
 
+def is_gemini_model(model: str) -> bool:
+    return model.strip().lower().rsplit("/", 1)[-1].startswith("gemini")
+
+
+def _ag_group_kind(group_name: str, bucket_id: str) -> str:
+    return "gemini" if bucket_id.lower().startswith("gemini") or "gemini" in group_name.lower() else "other"
+
+
+def antigravity_limits(data: dict) -> dict:
+    out = {"provider": "antigravity", "email": "", "plan": "",
+           "windows": [], "credits": 0, "credits_expire": None, "error": ""}
+    if not isinstance(data, dict) or data.get("status") != "SUCCESS":
+        return out | {"error": "Could not read limits."}
+    cmd = data.get("command")
+    cdata = cmd.get("data") if isinstance(cmd, dict) else None
+    groups = cdata.get("groups") if isinstance(cdata, dict) else None
+    if not isinstance(groups, list):
+        return out | {"error": "No limits reported."}
+    for g in groups[:10]:
+        if not isinstance(g, dict):
+            continue
+        gname = _text(g.get("name"), 60)
+        short_g = "Gemini" if "gemini" in gname.lower() else ("Claude & GPT" if "claude" in gname.lower() else gname)
+        buckets = g.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for b in buckets[:10]:
+            if not isinstance(b, dict):
+                continue
+            rem = b.get("remaining_fraction")
+            if not isinstance(rem, (int, float)) or isinstance(rem, bool):
+                continue
+            used = _pct((1.0 - float(rem)) * 100.0)
+            if used is None:
+                continue
+            win_kind = _text(b.get("window"), 20).lower()
+            bid = _text(b.get("id"), 60) or f"{short_g}:{win_kind}"
+            if win_kind in ("5h", "five_hour", "session"):
+                kind, mins, wlabel = "session", 300, "Session"
+            elif win_kind in ("weekly", "7d", "seven_day"):
+                kind, mins, wlabel = "weekly", WEEK_MINS, "Weekly"
+            else:
+                kind, mins, wlabel = "monthly", None, _text(b.get("name"), 40) or win_kind.title() or "Limit"
+            label = f"{short_g} {wlabel}" if short_g else wlabel
+            w = _window(bid, kind, label, used, _iso_ms(b.get("reset_time")), mins)
+            w["group"] = _ag_group_kind(gname, bid)
+            w["short_label"] = wlabel
+            out["windows"].append(w)
+    return out if out["windows"] else out | {"error": "No limits reported."}
+
+
+def filter_antigravity_account(a: dict, gemini_only: bool) -> dict:
+    if a.get("provider") != "antigravity" or not gemini_only:
+        return a
+    wins = [{**w, "label": w.get("short_label") or w["label"]} for w in a["windows"] if w.get("group") == "gemini"]
+    if a["error"]:
+        return a | {"windows": wins}
+    return a | {"windows": wins, "error": "" if wins else "No Gemini limits reported."}
+
+
 # Claude Code's answer leaves out banked reset credits, and Anthropic gives them only to its own clients. T3 Code keeps
 # the last count it saw in its cache; where it is installed, these few fields of that file are read (no sign-in token).
 T3_CREDITS = """
@@ -436,8 +497,10 @@ class Usage:
             return cache[model]
 
         def work():
-            buckets, sessions = aggregate(self.db.rows(win["since"], win["until"]), win, tz, rate_for,
-                                          dict(cfg.aliases))
+            rows = self.db.rows(win["since"], win["until"])
+            if cfg.antigravity_gemini_only:
+                rows = [r for r in rows if r[0] != "antigravity" or is_gemini_model(r[3])]
+            buckets, sessions = aggregate(rows, win, tz, rate_for, dict(cfg.aliases))
             return buckets, sessions, self.db.sources(), self.db.models()
         buckets, sessions, known, models = await asyncio.to_thread(work)
         sources = []
@@ -449,6 +512,7 @@ class Usage:
         return base | {"window": win | {"timezone": tz.key}, "buckets": buckets, "sessions": sessions,
                        "sources": sources, "models": models, "prices_at": self.prices.fetched_at,
                        "prices_error": self.prices.error,
+                       "antigravity_gemini_only": cfg.antigravity_gemini_only,
                        "prices": {k: v.model_dump() for k, v in cfg.prices.items()}, "aliases": cfg.aliases}
 
     # -- limits -------------------------------------------------------------------------------------------
@@ -463,9 +527,11 @@ class Usage:
             await asyncio.wait([self._probe], timeout=PROBE_TIMEOUT * 2)
         hosts = self.hosts()
         accounts: dict[tuple, dict] = {}
-        for (source, prov), a in self.limits.items():
+        gemini_only = self.cfg.antigravity_gemini_only
+        for (source, prov), raw in self.limits.items():
             if source not in hosts:
                 continue
+            a = filter_antigravity_account(raw, gemini_only)
             # the same account signed in on two machines is one account
             key = (prov, a["email"].lower() or source)
             held = accounts.setdefault(key, a | {"key": f"{prov}:{len(accounts)}", "sources": []})
@@ -473,6 +539,7 @@ class Usage:
                 held.update({k: a[k] for k in ("windows", "error", "plan", "credits", "credits_expire")})
             held["sources"].append({"id": source, "label": hosts[source]["label"]})
         return {"accounts": list(accounts.values()), "checked_at": self.limits_at,
+                "antigravity_gemini_only": gemini_only,
                 "sources": [{"id": k, "label": h["label"], "error": "Not connected." if h["conn"] is None or h["conn"].is_closed() else ""}
                             for k, h in hosts.items()]}
 
@@ -481,7 +548,7 @@ class Usage:
             conn = host["conn"]
             if conn is None or conn.is_closed():
                 continue
-            for prov, probe in (("claude", self._claude), ("codex", self._codex)):
+            for prov, probe in (("claude", self._claude), ("codex", self._codex), ("antigravity", self._antigravity)):
                 try:
                     a = await asyncio.wait_for(probe(conn), PROBE_TIMEOUT)
                 except (OSError, ValueError, TypeError, AttributeError, asyncssh.Error, asyncio.TimeoutError) as e:
@@ -552,3 +619,18 @@ class Usage:
         if got is None:
             return None
         return codex_limits(got[2].get("result") or {}, got[3].get("result") or {})
+
+    async def _antigravity(self, conn) -> dict | None:
+        res = await conn.run(
+            f'{_paths()}; command -v agy >/dev/null || exit 127; cd "$HOME" || exit 1; exec agy usage --json 2>/dev/null',
+            check=False)
+        if res.exit_status == 127:
+            return None
+        text = str(res.stdout or "").strip()
+        if res.exit_status != 0 or not text:
+            raise ValueError("agy ended without answering")
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if line.startswith("{") and len(line) <= MAX_LINE:
+                return antigravity_limits(json.loads(line))
+        raise ValueError("agy returned no JSON")

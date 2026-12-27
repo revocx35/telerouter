@@ -72,7 +72,7 @@ def _engine(settings, tmp_path, *panels):
 
     async def codex(conn):
         return None
-    u._claude, u._codex = claude, codex
+    u._claude, u._codex, u._antigravity = claude, codex, codex
     return e, u, d
 
 
@@ -120,17 +120,21 @@ def test_the_device_keeps_only_known_fields():
     assert JS.count("ev.calendars, ev.usage)") == 2                       # both events hand it to the page
     got = clean_usage({"a": {"enabled": True, "email": "x", "accounts": [
         {"provider": "claude", "name": "Claude Code", "email": "x", "credits": "9999", "windows": [
-            {"label": "Session", "used": 400, "resets_at": "soon", "minutes": True}, 3]}, {"provider": "evil"}, None],
+            {"label": "Session", "used": 400, "resets_at": "soon", "minutes": True}, 3]},
+        {"provider": "antigravity", "name": "Antigravity", "windows": [
+            {"label": "Weekly", "used": 4, "resets_at": None, "minutes": 10080}]},
+        {"provider": "evil"}, None],
         "history": {"days": 7, "metric": "<b>", "first": "2026-12-01<", "last": "2026-12-07", "tools": [
-            {"provider": "codex", "cost": float("nan"), "tokens": 5, "series": [1, "x", -3]}, "x"]}},
+            {"provider": "codex", "cost": float("nan"), "tokens": 5, "series": [1, "x", -3]},
+            {"provider": "antigravity", "cost": 0.5, "tokens": 20, "series": [0, 0.5]}, "x"]}},
         "<bad>": {}, "b": 1, "c": {"accounts": "x", "history": []}})
     assert list(got) == ["a", "c"] and got["c"] == {"enabled": False, "accounts": None, "history": None}
     a = got["a"]["accounts"]
-    assert len(a) == 1 and "email" not in a[0] and a[0]["credits"] == 99
+    assert len(a) == 2 and "email" not in a[0] and a[0]["credits"] == 99 and a[1]["provider"] == "antigravity"
     assert a[0]["windows"] == [{"label": "Session", "used": 100, "resets_at": None, "minutes": None}]
     h = got["a"]["history"]
     assert (h["first"], h["last"], h["metric"]) == (None, "2026-12-07", "cost")
-    assert h["tools"][0]["series"] == [1, 0, 0] and h["tools"][0]["cost"] == 0
+    assert h["tools"][0]["series"] == [1, 0, 0] and h["tools"][0]["cost"] == 0 and h["tools"][1]["provider"] == "antigravity"
     d = Page()
     d.set_screen({"screen": {"panels": [{"id": "a", "kind": "usage", "usage_show": "limits"}]}, "usage": {"a": {"enabled": True}}})
     assert d.screen["panels"][0]["usage_show"] == "limits" and d.snapshot()["usage"]["a"]["enabled"] is True

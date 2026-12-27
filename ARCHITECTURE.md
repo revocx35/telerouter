@@ -730,30 +730,39 @@ API (session + CSRF): `GET /api/memory`, `GET /api/memory/folder?path=`, `POST|P
 `POST /api/memory/notes`, `GET .../revisions/<v>`, `POST .../restore`, `GET /api/memory/trash`,
 `GET /api/memory/search`, `GET|POST /api/memory/messages`.
 
-### 4.6 Usage (`usage.py`, 0.43)
+### 4.6 Usage (`usage.py`, 0.43; Antigravity in 0.50)
 
-Token history and subscription limits of Claude Code and Codex, off until `config.usage.enabled`. Page:
+Token history and subscription limits of Claude Code, Codex and Antigravity, off until `config.usage.enabled`. Page:
 `web/static/usage.js`, a port of T3 Code's Usage page in telerouter's colors, with T3 Code's for the providers (THIRD_PARTY.md).
 
 * **Sources**: enabled machines grouped by `user@host:port`, so agents and machines on one account are read once.
 * **Scan** (every 15 min, on opening the page if older than 30 s, or the refresh button): `usage_scan.py` gets
-  `{path: [size, mtime, offset]}` on stdin and prints one JSON line per changed file. Claude Code files are read from
-  the last whole line; Codex rollouts are read whole, because their cumulative counters need the state (repeats,
+  `{path: [size, mtime, offset]}` on stdin and prints one JSON line per changed file. Claude Code files and
+  Antigravity `transcript.jsonl` files (`~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain`, and T3 Code's
+  `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain`, skipping `transcript_full.jsonl`) are read from the
+  last whole line; Codex rollouts are read whole, because their cumulative counters need the state (repeats,
   rewinds after a resume, forks that copy the parent's history). A run stops after 40,000 records or 60 s and says
   `more`; the server asks again with the new offsets.
 * **Storage**: one row per model request, primary key `(provider, message id)`. Copies in resumed sessions and the
   several lines Claude Code writes per message merge with `max()`. Rows are kept 92 days, longer than the session files.
 * **Cost** is worked out when the page asks, so a new price applies to the past too. Rules (`price()`): cache reads,
-  5-minute and 1-hour cache writes, Fast mode, long-context tiers; owner prices and model mappings win. Checked
-  against T3 Code on 24,000 real records: same tokens and cost for every model.
-* **Limits**, only when someone opens the tab (5 min cache) or a connected smart display shows them (§3.3, every 10 min): `claude -p` with a `get_usage` control request (no hooks,
-  settings, tools, MCP servers or saved session) and `codex app-server` with `account/rateLimits/read`. Neither runs a
-  model. Claude Code's answer has no banked reset credits (`cedar_ember` is null, and Anthropic's endpoint refuses other
-  clients with `ineligible_reason: surface`; do not imitate Claude Code's user agent to get them). Where T3 Code runs on
-  the machine, the count and expiry come from its cache `~/.t3/caches/claudeAgent.json`, only for the same account
-  email, at most 24 h old and not expired. One account signed in on several machines is shown once; several accounts of a tool are pooled.
+  5-minute and 1-hour cache writes, Fast mode, long-context tiers; owner prices and model mappings win. LiteLLM's price
+  table keeps `anthropic`, `openai` and `gemini` entries. Checked against T3 Code on 24,000 real records: same tokens
+  and cost for every model.
+* **Limits**, only when someone opens the tab (5 min cache) or a connected smart display shows them (§3.3, every 10 min):
+  `claude -p` with a `get_usage` control request (no hooks, settings, tools, MCP servers or saved session), `codex app-server`
+  with `account/rateLimits/read`, and `agy usage --json`. None runs a model. Claude Code's answer has no banked reset
+  credits (`cedar_ember` is null, and Anthropic's endpoint refuses other clients with `ineligible_reason: surface`; do not
+  imitate Claude Code's user agent to get them). Where T3 Code runs on the machine, the count and expiry come from its
+  cache `~/.t3/caches/claudeAgent.json`, only for the same account email, at most 24 h old and not expired. One account
+  signed in on several machines is shown once; several accounts of a tool are pooled.
+* **Antigravity Gemini-only option** (`config.usage.antigravity_gemini_only`, 0.50): Antigravity reports both Gemini
+  and third-party (Claude/GPT) models and quota groups. Turning on *Antigravity: Gemini only* in the Providers menu
+  (`PUT /api/usage/options`) filters Antigravity's history rows to `gemini*` models and its limit windows to the Gemini
+  quota group (on both the Usage page and smart display screens) without re-scanning.
 * **API** (admin session + CSRF): `GET /api/usage?days=1|7|30|90&tz=`, `POST /api/usage/refresh`,
-  `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/prices`, `GET|PUT /api/usage/no-waste`.
+  `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/options`, `PUT /api/usage/prices`,
+  `GET|PUT /api/usage/no-waste`.
 
 **No waste tasks** (`nowaste.py`, 0.44). `config.usage.no_waste` has a rule per provider (`enabled`, `keep` %, `day`,
 `time`, `every_minutes`, `count`, `concurrent`) and a time zone. The tasks are `ScheduledTask`s with `schedule: "nowaste"` (no clock:

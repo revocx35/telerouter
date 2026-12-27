@@ -22,7 +22,7 @@ URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_c
 MAX_BYTES = 32 << 20
 MAX_AGE = 24 * 3600
 RETRY = 3600
-MAKERS = ("anthropic", "openai")
+MAKERS = ("anthropic", "openai", "gemini")
 TIER_RE = re.compile(r"^input_cost_per_token_above_(\d{1,7})k_tokens(?:_priority|_ultrafast)?$")
 # family names say nothing about the generation, so they have no price
 NO_PRICE = {"", "<synthetic>", "synthetic", "opus", "sonnet", "haiku", "fable"}

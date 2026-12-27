@@ -1271,8 +1271,9 @@ class NoWasteSettings(BaseModel):
 
 
 class UsageSettings(UsagePrices):
-    """Usage page (0.43): token history and subscription limits of Claude Code and Codex on the machines."""
+    """Usage page (0.43): token history and subscription limits of Claude Code, Codex and Antigravity on the machines."""
     enabled: bool = False
+    antigravity_gemini_only: bool = False
     no_waste: NoWasteSettings = Field(default_factory=NoWasteSettings)
 
 

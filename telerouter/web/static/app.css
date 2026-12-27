@@ -297,9 +297,9 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .tabs { margin-bottom:20px; gap:8px }
 .tabs button:not(.on) { background:var(--panel) }
 
-/* Usage (0.43): Claude Code and Codex. Layout and provider colors after T3 Code's Usage page, the rest in telerouter's. */
-:root { --u-claude: #d97757; --u-codex: var(--text); }  /* as in T3 Code: orange, and white on dark */
-@media (prefers-color-scheme: dark) { :root { --u-codex: #fff; } }
+/* Usage (0.43): Claude Code, Codex and Antigravity. Layout and provider colors after T3 Code's Usage page, the rest in telerouter's. */
+:root { --u-claude: #d97757; --u-codex: var(--text); --u-antigravity: #3b82f6; }  /* orange, white on dark, blue */
+@media (prefers-color-scheme: dark) { :root { --u-codex: #fff; --u-antigravity: #60a5fa; } }
 .usage { padding: 0; container: usage / inline-size; }
 .usage-ui h1, .usage-ui h2, .usage-ui h3, .usage-ui p, .usage-ui dl, .usage-ui dd { margin: 0; }
 .usage-ui h2, .usage-ui h3 { font-size: 14px; font-weight: 550; letter-spacing: 0; text-transform: none; color: var(--text); }
@@ -346,7 +346,7 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .u-who small { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .u-provider p { margin-top: 3px; }
 .u-mark { width: 16px; height: 16px; stroke: none; fill: currentColor; }
-.u-mark.claude { color: var(--u-claude); } .u-mark.codex { color: var(--u-codex); }
+.u-mark.claude { color: var(--u-claude); } .u-mark.codex { color: var(--u-codex); } .u-mark.antigravity { color: var(--u-antigravity); }
 
 .u-axes { display: flex; gap: 8px; }
 .u-yaxis { position: relative; width: 56px; height: 224px; flex: none; }
@@ -355,8 +355,8 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .u-plot > svg { display: block; width: 100%; height: 100%; }
 .u-grid { stroke: var(--line); stroke-width: 1; } .u-cross { stroke: var(--muted); stroke-width: 1; }
 .u-line { fill: none; stroke-width: 2; } .u-area { stroke: none; fill-opacity: .12; }
-.u-line.claude { stroke: var(--u-claude); } .u-line.codex { stroke: var(--u-codex); }
-.u-area.claude { fill: var(--u-claude); } .u-area.codex { fill: var(--u-codex); }
+.u-line.claude { stroke: var(--u-claude); } .u-line.codex { stroke: var(--u-codex); } .u-line.antigravity { stroke: var(--u-antigravity); }
+.u-area.claude { fill: var(--u-claude); } .u-area.codex { fill: var(--u-codex); } .u-area.antigravity { fill: var(--u-antigravity); }
 .u-xaxis { display: flex; justify-content: space-between; padding: 5px 0 0 64px; font-size: 10px; color: var(--muted); text-transform: uppercase; }
 .u-tip { position: absolute; z-index: 2; min-width: 172px; max-width: 100%; pointer-events: none; padding: 8px 11px; font-size: 12px; border: 1px solid var(--line);
   border-radius: 11px; background: color-mix(in srgb, var(--panel) 90%, transparent); backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,.16); }
@@ -399,6 +399,7 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .u-hatch { position: absolute; inset: 0 0 0 auto; opacity: .2; background-size: 7px 7px; }
 .u-hatch.claude { background-image: repeating-linear-gradient(135deg, transparent 0 1px, var(--u-claude) 1px 2px, transparent 2px 50%); }
 .u-hatch.codex { background-image: repeating-linear-gradient(135deg, transparent 0 1px, var(--u-codex) 1px 2px, transparent 2px 50%); }
+.u-hatch.antigravity { background-image: repeating-linear-gradient(135deg, transparent 0 1px, var(--u-antigravity) 1px 2px, transparent 2px 50%); }
 .u-even { position: absolute; top: 2px; bottom: 2px; width: 2px; border-radius: 2px; transform: translateX(-50%); background: var(--text); box-shadow: 0 0 0 2px var(--panel); }
 .u-seg-text { position: relative; display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; }
 .u-refill { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; padding: 2px 6px; border-radius: 5px; font-size: 11px; white-space: pre; background: color-mix(in srgb, var(--panel) 85%, transparent); font-variant-numeric: tabular-nums; }

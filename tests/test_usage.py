@@ -16,7 +16,8 @@ from pydantic import ValidationError
 
 from telerouter import usage, usage_prices, usage_scan
 from telerouter.models import Machine, UsagePrice, UsagePrices
-from telerouter.usage import UsageDb, aggregate, claude_limits, codex_limits, window
+from telerouter.usage import (UsageDb, aggregate, antigravity_limits, claude_limits, codex_limits,
+                              filter_antigravity_account, is_gemini_model, window)
 from telerouter.usage_prices import Prices, compact, model_rate, own_rate, price
 
 from .test_web import app, c, setup_admin  # noqa: F401
@@ -120,6 +121,41 @@ def test_codex_fork_does_not_bill_the_parents_history_again():
     assert [(r[0].split(":")[0], r[4]) for r in got] == [("F", 30)]
 
 
+def ag_step(step=1, model="gemini-4-neon-medium", inp=100, read=50, out=20, ts=NOW, kind="PLANNER_RESPONSE"):
+    return {"step_index": step, "type": kind, "created_at": iso(ts), "model": model,
+            "input_tokens": inp, "cache_read_tokens": read, "output_tokens": out, "thinking": "SECRET THOUGHT"}
+
+
+def test_scan_reads_antigravity_transcripts_and_skips_full_copies(tmp_path):
+    cli = tmp_path / ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs"
+    cli.mkdir(parents=True)
+    f1 = cli / "transcript.jsonl"
+    f1.write_text(json.dumps(ag_step(0, kind="USER_INPUT")) + "\n"
+                  + json.dumps(ag_step(1)) + "\n"
+                  + json.dumps(ag_step(2, inp=0, read=0, out=0)) + "\n")
+    (cli / "transcript_full.jsonl").write_text(json.dumps(ag_step(1)) + "\n")
+    os.utime(f1, (NOW / 1000, NOW / 1000))
+
+    acp = tmp_path / ".t3/userdata/providers/antigravity/prof1/antigravity-acp/brain/conv-2/.system_generated/logs"
+    acp.mkdir(parents=True)
+    f2 = acp / "transcript.jsonl"
+    f2.write_text(json.dumps(ag_step(3, model="claude-opus-5-5-medium", inp=40, read=10, out=5)) + "\n")
+    os.utime(f2, (NOW / 1000, NOW / 1000))
+
+    got, end = scan(tmp_path)
+    assert end == {"done": True, "more": False}
+    assert len(got) == 2 and all(x["p"] == "antigravity" for x in got)
+    by_sid = {x["r"][0][3]: x["r"] for x in got}
+    assert by_sid["conv-1"] == [["conv-1:1", NOW, "gemini-4-neon-medium", "conv-1", 100, 50, 0, 0, 20, 0, None, "standard"]]
+    assert by_sid["conv-2"] == [["conv-2:3", NOW, "claude-opus-5-5-medium", "conv-2", 40, 10, 0, 0, 5, 0, None, "standard"]]
+    # incremental read picks up only appended lines
+    known = {x["f"]: [x["s"], x["m"], x["o"]] for x in got}
+    f1.write_text(f1.read_text() + json.dumps(ag_step(4, out=99)) + "\n")
+    os.utime(f1, (NOW / 1000 + 5, NOW / 1000 + 5))
+    got2, _ = scan(tmp_path, known)
+    assert len(got2) == 1 and [r[0] for r in got2[0]["r"]] == ["conv-1:4"]
+
+
 # -- storage --------------------------------------------------------------------------------------------------
 def rec(key="k", ts=NOW, model="m", session="s", counts=(1, 2, 3, 0, 4, 0), cost=None, speed="standard"):
     return [key, ts, model, session, *counts, cost, speed]
@@ -180,10 +216,11 @@ def test_price_of_caches_long_context_and_fast_mode():
     assert price(own, (10**6, 10**6, 10**6, 0, 10**6))[1] == pytest.approx([2, 0, 2, 4])
 
 
-def test_price_table_keeps_only_the_two_makers():
+def test_price_table_keeps_only_the_supported_makers():
     t = compact({"claude-x": ENTRY, "openai/gpt-x": ENTRY | {"litellm_provider": "openai"},
+                 "gemini/gemini-2.5-pro": ENTRY | {"litellm_provider": "gemini"},
                  "other": ENTRY | {"litellm_provider": "bedrock"}, "bad": 3, "free": {"litellm_provider": "openai"}})
-    assert set(t) == {"claude-x", "gpt-x"}
+    assert set(t) == {"claude-x", "gpt-x", "gemini-2.5-pro"}
     for junk in ([], {}, {"a": 1}):
         with pytest.raises(ValueError):
             compact(junk)
@@ -243,6 +280,36 @@ def test_codex_limits():
     assert a["plan"] == "ChatGPT Plus" and [(w["kind"], w["used"]) for w in a["windows"]] == [("session", 1), ("weekly", 63)]
     assert a["credits"] == 2 and a["credits_expire"] == 1798000000000
     assert codex_limits({}, {"rateLimits": "x"})["error"]
+
+
+AG_LIMITS_PAYLOAD = {
+    "status": "SUCCESS",
+    "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.96, "reset_time": "2027-01-03T14:06:37Z"},
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.88, "reset_time": "2026-12-27T19:06:37Z"}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1.0},
+            {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.5}]}]}}}
+
+
+def test_antigravity_limits_and_gemini_only_filter():
+    a = antigravity_limits(AG_LIMITS_PAYLOAD)
+    assert a["provider"] == "antigravity" and not a["error"]
+    assert [(w["id"], w["label"], w["kind"], round(w["used"], 1), w["group"]) for w in a["windows"]] == [
+        ("gemini-weekly", "Gemini Weekly", "weekly", 4.0, "gemini"),
+        ("gemini-5h", "Gemini Session", "session", 12.0, "gemini"),
+        ("3p-weekly", "Claude & GPT Weekly", "weekly", 0.0, "other"),
+        ("3p-5h", "Claude & GPT Session", "session", 50.0, "other"),
+    ]
+    gem = filter_antigravity_account(a, True)
+    assert [(w["id"], w["label"]) for w in gem["windows"]] == [
+        ("gemini-weekly", "Weekly"), ("gemini-5h", "Session")]
+    assert filter_antigravity_account(a, False) is a
+    assert antigravity_limits({"status": "ERROR"})["error"]
+    assert antigravity_limits({"status": "SUCCESS", "command": {"data": {"groups": []}}})["error"]
+    assert is_gemini_model("gemini-4-neon-medium") and is_gemini_model("google/Gemini-2.5-Pro")
+    assert not is_gemini_model("claude-opus-5-5-medium") and not is_gemini_model("gpt-5")
 
 
 def test_claude_reset_credits_come_from_t3_codes_cache(tmp_path):
@@ -341,7 +408,7 @@ async def test_one_account_on_two_hosts_is_shown_once(settings, tmp_path):
 
     async def broken(conn):
         raise ValueError("no")
-    u._claude, u._codex = yes, broken
+    u._claude, u._codex, u._antigravity = yes, broken, none
     got = await u.read_limits(True)
     assert [(a["provider"], len(a["sources"]), bool(a["error"])) for a in got["accounts"]] == [
         ("claude", 2, False), ("codex", 1, True), ("codex", 1, True)]
@@ -350,9 +417,44 @@ async def test_one_account_on_two_hosts_is_shown_once(settings, tmp_path):
     u.db.close()
 
 
+async def test_antigravity_gemini_only_filters_summary_and_limits(settings, tmp_path):
+    ts = int(time.time() * 1000) - 60_000
+    u = tracker(settings, tmp_path, Conn(), one="root")
+    u.db.add("root@192.0.2.1:22", [
+        file(rec("a1", ts=ts, model="gemini-4-neon-medium", counts=(10, 0, 0, 0, 5, 0)),
+             rec("a2", ts=ts, model="claude-opus-5-5-medium", counts=(20, 0, 0, 0, 5, 0)), p="antigravity", f="/ag"),
+        file(rec("c1", ts=ts, model="claude-opus-5-5-medium", counts=(30, 0, 0, 0, 5, 0)), p="claude", f="/cl")])
+
+    async def none(conn):
+        return None
+
+    async def ag(conn):
+        return antigravity_limits(AG_LIMITS_PAYLOAD)
+    u._claude, u._codex, u._antigravity = none, none, ag
+
+    s_all = await u.summary(7, "UTC")
+    assert s_all["antigravity_gemini_only"] is False
+    assert {(b["provider"], b["model"]) for b in s_all["buckets"]} == {
+        ("antigravity", "gemini-4-neon-medium"), ("antigravity", "claude-opus-5-5-medium"),
+        ("claude", "claude-opus-5-5-medium")}
+    l_all = await u.read_limits(True)
+    assert len(l_all["accounts"][0]["windows"]) == 4
+
+    u.engine.store.config.usage.antigravity_gemini_only = True
+    s_gem = await u.summary(7, "UTC")
+    assert s_gem["antigravity_gemini_only"] is True
+    assert {(b["provider"], b["model"]) for b in s_gem["buckets"]} == {
+        ("antigravity", "gemini-4-neon-medium"), ("claude", "claude-opus-5-5-medium")}
+    l_gem = await u.read_limits(False)
+    assert [(w["id"], w["label"]) for w in l_gem["accounts"][0]["windows"]] == [
+        ("gemini-weekly", "Weekly"), ("gemini-5h", "Session")]
+    u.db.close()
+
+
 # -- the API --------------------------------------------------------------------------------------------------
 CALLS = (("post", "/api/usage/refresh", {}), ("post", "/api/usage/limits", {}),
-         ("put", "/api/usage/enabled", {"enabled": True}), ("put", "/api/usage/prices", {"prices": {}}))
+         ("put", "/api/usage/enabled", {"enabled": True}), ("put", "/api/usage/prices", {"prices": {}}),
+         ("put", "/api/usage/options", {"antigravity_gemini_only": True}))
 
 
 def test_api_needs_a_login_and_the_csrf_token(c):  # noqa: F811
@@ -380,3 +482,6 @@ def test_api_is_off_until_turned_on_and_checks_its_input(c):  # noqa: F811
     assert put({"prices": {"m": {"input": 1, "output": 2}}, "aliases": {"a": "m"}}) == 200
     assert put({"prices": {"m": {"input": -1, "output": 2}}}) == 422
     assert c.get("/api/usage").json()["prices"]["m"]["output"] == 2 and c.get("/api/usage").json()["aliases"] == {"a": "m"}
+    assert c.get("/api/usage").json()["antigravity_gemini_only"] is False
+    assert c.put("/api/usage/options", json={"antigravity_gemini_only": True}, headers=h).status_code == 200
+    assert c.get("/api/usage").json()["antigravity_gemini_only"] is True

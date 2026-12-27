@@ -73,6 +73,10 @@ class UsageEnabled(BaseModel):
     enabled: bool
 
 
+class UsageOptions(BaseModel):
+    antigravity_gemini_only: bool
+
+
 class AdminUsername(BaseModel):
     username: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
 
@@ -2497,6 +2501,14 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         log.info("usage tracking turned %s", "on" if body.enabled else "off")
         screensmod.usage_soon(engine)
         return {"ok": True}
+
+    @app.put("/api/usage/options")
+    async def usage_options(body: UsageOptions):
+        cfg.usage.antigravity_gemini_only = body.antigravity_gemini_only
+        store.save()
+        log.info("usage options: antigravity_gemini_only=%s", body.antigravity_gemini_only)
+        screensmod.usage_soon(engine)
+        return {"ok": True, "antigravity_gemini_only": cfg.usage.antigravity_gemini_only}
 
     @app.put("/api/usage/prices")
     async def usage_prices(body: UsagePrices):

@@ -395,7 +395,7 @@ async def calendar_loop(engine: "Engine") -> None:
 # -- usage sections (0.45) ---------------------------------------------------------------------------------------
 USAGE_REFRESH_S = 600        # each read of the limits starts both CLIs on the host, so not more often
 USAGE_RETRY_S = 60           # while nothing was read because a machine is not connected yet
-USAGE_NAMES = {"codex": "Codex", "claude": "Claude Code"}       # the Usage page's order
+USAGE_NAMES = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}       # the Usage page's order
 
 
 def _usage_cache(engine: "Engine") -> dict:
@@ -425,9 +425,13 @@ def usage_accounts(accounts: list[dict], old: list[dict] | None = None) -> list[
             windows = []
             for w in a["windows"][:8]:
                 v = {k: w[k] for k in ("label", "used", "resets_at", "minutes")}
-                if week and w["kind"] == "session":
+                w_week = week
+                if not w_week and w["kind"] == "session" and w["id"].endswith("-5h"):
+                    pair = w["id"][:-3] + "-weekly"
+                    w_week = next((x for x in a["windows"] if x["id"] == pair and x["used"] >= 100), None)
+                if w_week and w["kind"] == "session":
                     own = (w["resets_at"] or 0) if w["used"] >= 100 else 0
-                    v.update(used=100.0, resets_at=max(week["resets_at"] or 0, own) or None, minutes=None)
+                    v.update(used=100.0, resets_at=max(w_week["resets_at"] or 0, own) or None, minutes=None)
                 windows.append(v)
             out.append({"provider": prov, "name": f"{name} {n}" if len(good) > 1 else name, "plan": a["plan"],
                         "credits": a["credits"], "windows": windows, "stale": False, "error": ""})

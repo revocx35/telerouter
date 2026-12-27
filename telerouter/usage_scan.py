@@ -1,5 +1,5 @@
-"""Runs on the agent's host, not in telerouter: reads Claude Code's and Codex's own session files and prints the
-token counts in them. Standard library only, Python 3.6+; usage.py sends this file's text to `python3 -I -c`.
+"""Runs on the agent's host, not in telerouter: reads Claude Code's, Codex's and Antigravity's own session files and
+prints the token counts in them. Standard library only, Python 3.6+; usage.py sends this file's text to `python3 -I -c`.
 
 stdin:  {"since": ms, "files": {path: [size, mtime_ms, offset]}, "max": records, "seconds": time budget}
 stdout: one JSON line per changed file {"f", "p", "s", "m", "o", "r": [record...]}, then {"done": true, "more": bool}
@@ -268,25 +268,68 @@ class Codex:
         return [x for x in pending[:-1] + [(rest,) + pending[-1][1:]] if x[0]["input_tokens"] + x[0]["output_tokens"]]
 
 
+# -- Antigravity --------------------------------------------------------------------------------------------
+def antigravity_sid(path):
+    parts = path.replace("\\", "/").split("/")
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i] == "brain" and i + 1 < len(parts):
+            return parts[i + 1]
+    return os.path.basename(os.path.dirname(path))
+
+
+def antigravity_line(o, sid):
+    if o.get("type") != "PLANNER_RESPONSE":
+        return []
+    ts = stamp(o.get("created_at"))
+    model = text(o.get("model"))
+    if ts is None or model in ("", "<synthetic>"):
+        return []
+    inp = count(o.get("input_tokens"))
+    read = count(o.get("cache_read_tokens"))
+    write = count(o.get("cache_write_tokens"))
+    out = count(o.get("output_tokens"))
+    if inp + read + write + out == 0:
+        return []
+    thinking = min(out, count(o.get("thinking_tokens")))
+    step = o.get("step_index")
+    if isinstance(step, int) and not isinstance(step, bool) and step >= 0:
+        key = "%s:%d" % (sid, step)
+    else:
+        key = "%s:%d:%d:%d" % (sid, ts, inp, out)
+    return [[key, ts, model, sid, inp, read, write, 0, out, thinking, None, "standard"]]
+
+
 # -- files --------------------------------------------------------------------------------------------------
 def read(path, kind, offset):
     """(records, offset after the last whole line). A line still being written is left for the next scan."""
     out = []
     codex = Codex(os.path.basename(path)) if kind == "codex" else None
+    ag_sid = antigravity_sid(path) if kind == "antigravity" else ""
     with open(path, "rb") as f:
         f.seek(offset)
         for line in f:
             if not line.endswith(b"\n"):
                 break
             offset += len(line)
-            if not (any(m in line for m in CODEX_MARKS) if codex else b'"usage"' in line):
+            if codex:
+                if not any(m in line for m in CODEX_MARKS):
+                    continue
+            elif kind == "antigravity":
+                if b'"PLANNER_RESPONSE"' not in line:
+                    continue
+            elif b'"usage"' not in line:
                 continue
             try:
                 o = json.loads(line.decode("utf-8", "replace"))
             except ValueError:
                 continue
             if isinstance(o, dict):
-                out += codex.line(o) if codex else claude_line(o)
+                if codex:
+                    out += codex.line(o)
+                elif kind == "antigravity":
+                    out += antigravity_line(o, ag_sid)
+                else:
+                    out += claude_line(o)
     return out, offset
 
 
@@ -294,8 +337,18 @@ def roots():
     home = os.path.expanduser("~")
     claude = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
     codex = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
-    return [("claude", os.path.join(claude, "projects")), ("codex", os.path.join(codex, "sessions")),
-            ("codex", os.path.join(codex, "archived_sessions"))]
+    t3 = os.environ.get("T3CODE_HOME") or os.path.join(home, ".t3")
+    out = [("claude", os.path.join(claude, "projects")), ("codex", os.path.join(codex, "sessions")),
+           ("codex", os.path.join(codex, "archived_sessions")),
+           ("antigravity", os.path.join(home, ".gemini", "antigravity-cli", "brain")),
+           ("antigravity", os.path.join(home, ".gemini", "antigravity", "brain"))]
+    ag_t3 = os.path.join(t3, "userdata", "providers", "antigravity")
+    try:
+        for entry in sorted(os.listdir(ag_t3)):
+            out.append(("antigravity", os.path.join(ag_t3, entry, "antigravity-acp", "brain")))
+    except OSError:
+        pass
+    return out
 
 
 def main():
@@ -305,7 +358,10 @@ def main():
     for kind, root in roots():
         for folder, _dirs, names in os.walk(root):
             for name in names:
-                if not name.endswith(".jsonl"):
+                if kind == "antigravity":
+                    if name != "transcript.jsonl":
+                        continue
+                elif not name.endswith(".jsonl"):
                     continue
                 path = os.path.join(folder, name)
                 try:
@@ -317,8 +373,8 @@ def main():
                     if left <= 0 or time.time() > deadline:
                         more = True
                         continue
-                    # Claude's lines stand alone, so only the new ones are read; Codex counters need the whole file
-                    start = had[2] if had and kind == "claude" and had[2] <= size else 0
+                    # Claude and Antigravity lines stand alone, so only new lines are read; Codex needs the whole file
+                    start = had[2] if had and kind in ("claude", "antigravity") and had[2] <= size else 0
                     recs, end = read(path, kind, start)
                 except OSError:
                     continue
