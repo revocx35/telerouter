@@ -772,6 +772,7 @@ Token history and subscription limits of Claude Code, Codex and Antigravity, off
   table keeps `anthropic`, `openai` and `gemini` entries. For Gemini and Claude, an exact price wins over
   removing a low, medium or high effort suffix (including tiered variants). Checked against T3 Code on 24,000 real records: same tokens
   and cost for every model.
+* The Usage page sorts Day and Hour rows locally by raw cost or token count. Ties keep the newest period first.
 * **Limits**, only when someone opens the tab (5 min cache) or a connected smart display shows them (§3.3, every 10 min):
   `claude -p` with a `get_usage` control request (no hooks, settings, tools, MCP servers or saved session), `codex app-server`
   with `account/rateLimits/read`, and `agy usage --json`. None runs a model. Claude Code's answer has no banked reset

@@ -377,6 +377,10 @@ button:hover, a.button:hover { border-color:var(--accent) }
 .u-table { font-size: 13.5px; }
 .u-table th { text-transform: none; letter-spacing: 0; font-weight: 450; padding: 8px 0 8px 24px; text-align: right; white-space: nowrap; }
 .u-table td { padding: 10px 0 10px 24px; text-align: right; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; border-color: color-mix(in srgb, var(--line) 60%, transparent); }
+.u-sort { padding: 5px 0; background: none; border: 0; font: inherit; color: inherit; }
+.u-sort::after { content: " ↕"; }
+.u-sort:hover, th[aria-sort="descending"] .u-sort { color: var(--text); }
+th[aria-sort="descending"] .u-sort::after { content: " ↓"; }
 .u-table td.u-num { color: var(--text); }
 .u-table tr > :first-child { padding-left: 8px; text-align: left; } .u-table tr > :last-child { padding-right: 8px; }
 .u-table .wide { width: 100%; text-align: left; white-space: normal; } .u-table:not(.time) .wide { padding-left: 12px; }

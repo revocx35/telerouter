@@ -402,6 +402,8 @@ It is off until you turn it on there.
 - It covers every machine under *Agents & machines*, over the SSH connection telerouter already has (Python 3.6+ on
   the machine). The history starts with the session files still on the machine (Claude Code deletes its own after 30
   days by default) and is then kept by telerouter for 92 days.
+- In **Breakdown → Day** or **Hour**, click a provider, **Total** (cost), or **Tokens** to sort highest first.
+  Click the same heading again or select **Day** or **Hour** to return to newest first.
 - **Cost** is an estimate: what the same tokens would cost at public API prices ([LiteLLM's
   table](https://github.com/BerriAI/litellm), fetched daily), not what your subscription costs. Antigravity effort variants use the base model’s rate when no exact rate exists.
   Models without a known

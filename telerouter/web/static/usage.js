@@ -490,7 +490,7 @@ function uPrefs() {
 }
 
 async function usagePage(main) {
-  const st = { ...uPrefs(), sources: null, breakdown: "model", data: null, limits: null, busy: false, stale: false, error: "" };
+  const st = { ...uPrefs(), sources: null, breakdown: "model", timeSort: "date", data: null, limits: null, busy: false, stale: false, error: "" };
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const head = el("header", { class: "u-head" }), body = el("div", { class: "u-body" });
   const keep = b => !st.hidden.includes(b.provider) && (st.sources === null || st.sources.has(b.source));
@@ -665,11 +665,36 @@ async function usagePage(main) {
         el("td", {}, uTokens(x.total))); }) : none(5)));
   }
   function timeTable(win, m, providers) {
-    const rows = win.periods.filter(p => m.periods.has(p)).reverse();
-    return el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": "Usage breakdown by time" }, el("table", { class: "u-table time" },
-      el("thead", {}, el("tr", {}, el("th", { class: "wide" }, win.resolution === "hour" ? "Hour" : "Day"), providers.map(p => el("th", {}, U_PROVIDERS[p].label)), el("th", {}, "Total"), el("th", {}, "Tokens"))),
-      el("tbody", {}, rows.length ? rows.map(p => { const x = m.periods.get(p); return el("tr", {}, el("td", { class: "wide u-num" }, win.resolution === "hour" ? uHour(p, win.timezone) : uDay(p)),
-        providers.map(k => el("td", {}, uUsd(x.by[k]?.cost || 0))), el("td", { class: "u-num" }, uUsd(x.cost)), el("td", {}, uTokens(x.total))); }) : none(providers.length + 3))));
+    const columns = [
+      ["date", win.resolution === "hour" ? "Hour" : "Day"],
+      ...providers.map(p => [p, U_PROVIDERS[p].label, x => x.by[p]?.cost || 0]),
+      ["cost", "Total", x => x.cost], ["total", "Tokens", x => x.total],
+    ];
+    if (!columns.some(([key]) => key === st.timeSort)) st.timeSort = "date";
+    const tbody = el("tbody");
+    const headers = columns.map(([key, label]) => el("th", { class: key === "date" ? "wide" : null, scope: "col" },
+      el("button", { type: "button", class: "u-sort", onclick: () => {
+        st.timeSort = st.timeSort === key ? "date" : key;
+        renderRows();
+      } }, label)));
+    function renderRows() {
+      const rows = win.periods.filter(p => m.periods.has(p)).reverse();
+      columns.forEach(([key, label, value], i) => {
+        const active = key === st.timeSort;
+        const header = headers[i];
+        header.setAttribute("aria-sort", active ? "descending" : "none");
+        header.firstChild.title = key === "date" || active ? "Newest first" : "Sort " + label + " from highest to lowest";
+        if (active && value) rows.sort((a, b) => value(m.periods.get(b)) - value(m.periods.get(a)));
+      });
+      tbody.replaceChildren(...(rows.length ? rows.map(p => {
+        const x = m.periods.get(p);
+        return el("tr", {}, el("td", { class: "wide u-num" }, win.resolution === "hour" ? uHour(p, win.timezone) : uDay(p)),
+          providers.map(k => el("td", {}, uUsd(x.by[k]?.cost || 0))), el("td", { class: "u-num" }, uUsd(x.cost)), el("td", {}, uTokens(x.total)));
+      }) : [none(columns.length)]));
+    }
+    renderRows();
+    return el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": "Usage breakdown by time" },
+      el("table", { class: "u-table time" }, el("thead", {}, el("tr", {}, headers)), tbody));
   }
 
   function start() {
