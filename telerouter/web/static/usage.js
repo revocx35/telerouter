@@ -415,25 +415,33 @@ function uPriceDialog(data, model, done) {
 }
 
 // ---------------------------------------------------------------------------------------------- no waste tasks
+const U_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const U_DAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
 function uWasteState(a, rule, res) {
   const at = ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: res.rules.timezone });
   const left = a.left === null ? "" : `${Math.round(a.left)}% of the week left. `;
   if (!rule.enabled) return left + "Off.";
   if (!a.tasks_on) return left + "No task is turned on.";
   const next = !a.rounds ? "Continuous tasks repeat" : a.next * 1000 > Date.now() ? `Next round ${at(a.next)}` : "Next round soon";
+  const keep = a.keep ?? rule.keep;
+  const target = keep > rule.keep ? `today's ${keep}% reserve (end goal ${rule.keep}%)` : `${rule.keep}% is left`;
   return (a.running.length ? `Running now: ${a.running.join(", ")}. ` : "") + left + ({
     unknown: "Waiting for the limits of this machine; nothing starts without them.",
     no_week: "This plan reports no weekly limit, so nothing starts.",
     not_begun: "A new week has not begun yet, so there is nothing to lose.",
     waiting: `Starts ${at(a.start)}, the week resets ${at(a.resets)}.`,
-    reached: `Your ${rule.keep}% is reached: no more tasks until the week resets ${at(a.resets)}.`,
+    day_reached: `Today's ${keep}% reserve is reached. Daily reserve drops to ${a.resume_keep}% ${at(a.resume)}; eligible tasks may run again then (week resets ${at(a.resets)}).`,
+    reached: `Your ${keep}% is reached: no more tasks until the week resets ${at(a.resets)}.`,
     session: `Less than ${res.session_min}% of the session is left: waiting for it to reset.`,
     done: `Every task had its turn, or its machine is not connected. The week resets ${at(a.resets)}.`,
-    active: `${next}${a.rounds && a.continuous ? "; continuous tasks repeat in between" : ""}, until ${rule.keep}% is left or the week resets ${at(a.resets)}.` }[a.state] || "");
+    active: `${next}${a.rounds && a.continuous ? "; continuous tasks repeat in between" : ""}, until ${target} or the week resets ${at(a.resets)}.` }[a.state] || "");
 }
 function uWaste() {
-  const board = taskBoard(true), rules = el("div", { class: "u-rules" }), lines = {};
-  let res = null;
+  const board = taskBoard(true), rules = el("div", { class: "u-rules" }), lines = {}, controls = {}, dirty = new Set();
+  const tzInp = inp("timezone", "", { "aria-label": "Schedule time zone", placeholder: "Europe/Istanbul", spellcheck: "false" });
+  tzInp.addEventListener("input", () => dirty.add("timezone"));
+  let res = null, seq = 0;
   const draw = () => {
     for (const p of U_WASTE_ORDER) {
       const mine = res.accounts.filter(a => a.provider === p);
@@ -441,38 +449,122 @@ function uWaste() {
         : [el("p", {}, res.rules[p].enabled ? "No task runs on this subscription yet." : "Off.")]));
     }
   };
+  const syncKeep = p => {
+    const c = controls[p];
+    if (!c) return;
+    const k = c.keep.value === "" ? "0" : c.keep.value;
+    for (const input of c.days) {
+      input.placeholder = k;
+      input.min = k;
+    }
+  };
+  const syncForm = () => {
+    if (!dirty.has("timezone")) tzInp.value = res.rules.timezone || "";
+    for (const p of U_WASTE_ORDER) {
+      const c = controls[p], r = res.rules[p];
+      if (!c) continue;
+      if (!dirty.has(c.enabled.name)) c.enabled.checked = !!r.enabled;
+      if (!dirty.has(c.keep.name)) c.keep.value = String(r.keep);
+      if (!dirty.has(c.day.name)) c.day.value = String(r.day);
+      if (!dirty.has(c.time.name)) c.time.value = r.time;
+      if (!dirty.has(c.every_minutes.name)) c.every_minutes.value = String(r.every_minutes);
+      if (!dirty.has(c.count.name)) c.count.value = String(r.count);
+      if (!dirty.has(c.concurrent.name)) c.concurrent.value = String(r.concurrent);
+      c.days.forEach((input, i) => {
+        if (!dirty.has(input.name)) {
+          const v = r.day_keep?.[String(i)] ?? r.day_keep?.[i];
+          input.value = v === undefined || v === null ? "" : String(v);
+        }
+      });
+      syncKeep(p);
+    }
+  };
   function card(p) {
-    const r = res.rules[p], one = (k, input) => { input.name = p + "_" + k; return input; };
+    const r = res.rules[p];
+    const one = (k, input) => {
+      input.name = p + "_" + k;
+      input.addEventListener(input.type === "checkbox" || input.tagName === "SELECT" ? "change" : "input", () => dirty.add(input.name));
+      return input;
+    };
     lines[p] = el("div", { class: "u-state", role: "status" });
+    const enabledChk = chk(p + "_enabled", r.enabled, "On");
+    const enabledInp = enabledChk.querySelector("input");
+    enabledInp.addEventListener("change", () => dirty.add(enabledInp.name));
+    const keepInp = one("keep", num("", r.keep, { min: 0, max: 95, step: 1, required: true }));
+    const daySel = one("day", sel("", r.day, U_DAYS.map((d, i) => [i, d])));
+    const timeInp = one("time", el("input", { type: "time", value: r.time, required: true }));
+    const everyInp = one("every_minutes", num("", r.every_minutes, { min: 15, max: 1440, step: 1, required: true }));
+    const countInp = one("count", num("", r.count, { min: 1, max: 5, step: 1, required: true }));
+    const concInp = one("concurrent", num("", r.concurrent, { min: 1, max: 10, step: 1, required: true }));
+    const dayInps = U_DAYS_SHORT.map((label, i) => {
+      const val = r.day_keep?.[String(i)] ?? r.day_keep?.[i] ?? "";
+      const input = one("day_keep_" + i, num("", val, { min: r.keep, max: 100, step: 1, placeholder: String(r.keep), inputmode: "numeric", "aria-label": `${U_DAYS[i]} keep at least (%)` }));
+      return input;
+    });
+    controls[p] = { enabled: enabledInp, keep: keepInp, day: daySel, time: timeInp, every_minutes: everyInp, count: countInp, concurrent: concInp, days: dayInps };
+    keepInp.addEventListener("input", () => syncKeep(p));
     return el("section", { class: "u-rule" },
-      el("div", { class: "u-between" }, el("h2", { class: "u-who" }, uMark(p === "antigravity_3p" ? "antigravity" : p), p === "antigravity_3p" ? "Antigravity 3P" : p === "claude" ? "Claude" : U_PROVIDERS[p].label), chk(p + "_enabled", r.enabled, "On")),
+      el("div", { class: "u-between" }, el("h2", { class: "u-who" }, uMark(p === "antigravity_3p" ? "antigravity" : p), p === "antigravity_3p" ? "Antigravity 3P" : p === "claude" ? "Claude" : U_PROVIDERS[p].label), enabledChk),
       lines[p], board.queues[p],
       el("details", { class: "u-settings" }, el("summary", {}, "Schedule & quota"),
-      el("div", { class: "u-fields" },
-        field("Keep at least (%)", one("keep", num("", r.keep, { min: 0, max: 95 }))),
-        field("Start on", one("day", sel("", r.day, ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d, i) => [i, d])))),
-        field("At", one("time", el("input", { type: "time", value: r.time }))),
-        field("Every (minutes)", one("every_minutes", num("", r.every_minutes, { min: 15, max: 1440 }))),
-        field("Tasks each time", one("count", num("", r.count, { min: 1, max: 5 }))),
-        field("Most at the same time", one("concurrent", num("", r.concurrent, { min: 1, max: 10 }))))));
+        el("div", { class: "u-fields" },
+          field("Weekly end goal (%)", keepInp),
+          field("Start on", daySel),
+          field("At", timeInp),
+          field("Every (minutes)", everyInp),
+          field("Tasks each time", countInp),
+          field("Most at the same time", concInp)),
+        el("div", { class: "u-day-keep" },
+          el("span", { class: "u-day-label" }, "Daily keep at least (%)"),
+          el("div", { class: "u-days" }, dayInps.map((input, i) => el("label", { class: "f u-day-cell" }, el("span", {}, U_DAYS_SHORT[i]), input))),
+          el("p", { class: "hint" }, "Optional minimum left per weekday (at least the weekly end goal above). Blank uses the end goal; 100 prevents new automatic starts that day."))));
   }
   async function save() {
-    const d = formData(rules), out = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || res.rules.timezone };
-    for (const p of U_WASTE_ORDER) out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"], concurrent: d[p + "_concurrent"] };
-    await act(async () => { res = await api("PUT", "/api/usage/no-waste", out); }, "Saved");
-    draw();
+    for (const input of [tzInp, ...rules.querySelectorAll("input, select")]) {
+      if (!input.checkValidity()) {
+        const det = input.closest("details");
+        if (det) det.open = true;
+        input.focus();
+        input.reportValidity();
+        return;
+      }
+    }
+    const d = formData(rules), out = { timezone: tzInp.value.trim() || res.rules.timezone };
+    for (const p of U_WASTE_ORDER) {
+      const day_keep = {};
+      for (let i = 0; i < 7; i++) {
+        const v = d[p + "_day_keep_" + i];
+        if (v !== null && v !== undefined && v !== "") day_keep[String(i)] = v;
+      }
+      out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day_keep, day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"], concurrent: d[p + "_concurrent"] };
+    }
+    const gen = ++seq;
+    await act(async () => {
+      const saved = await api("PUT", "/api/usage/no-waste", out);
+      if (gen === seq) {
+        res = saved;
+        dirty.clear();
+        syncForm();
+        draw();
+      }
+    }, "Saved");
   }
   async function load() {
+    const gen = ++seq;
     const [r] = await Promise.all([api("GET", "/api/usage/no-waste"), board.idle() ? board.load() : null]);
+    if (gen !== seq) return;
     const first = !res;
     res = r;
     if (first) rules.replaceChildren(...U_WASTE_ORDER.map(card));
+    syncForm();
     draw();
   }
   const box = el("div", { class: "u-waste" },
-    el("div", { class: "u-between" },
+    el("div", { class: "u-between u-waste-bar" },
       el("p", { class: "u-sub" }, "The first eligible task runs next. Persistent tasks rejoin at the end. Arrows save the order immediately."),
-      el("button", { class: "primary", onclick: save }, "Save settings")),
+      el("div", { class: "u-waste-actions" },
+        el("label", { class: "u-tz" }, el("span", {}, "Time zone"), tzInp),
+        el("button", { class: "primary", onclick: save }, "Save settings"))),
     rules, board.list);
   return { box, load, ready: () => !!res };
 }

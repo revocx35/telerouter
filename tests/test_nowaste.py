@@ -7,7 +7,7 @@ import pytest
 
 from telerouter.cron import describe
 from telerouter.models import Machine, NoWasteRule, NoWasteSettings, ScheduledTask
-from telerouter.nowaste import NoWaste, period_start
+from telerouter.nowaste import NoWaste, effective_keep, next_resume, period_start
 from telerouter.scheduler import Scheduler
 
 from .test_tasks import _Eng, _settle
@@ -224,9 +224,16 @@ def test_no_waste_tasks_need_a_session():
     with pytest.raises(ValueError, match="session"):
         ScheduledTask(name="x", prompt="y", schedule="nowaste")
     for bad in ({"keep": 96}, {"day": 7}, {"time": "24:00"}, {"every_minutes": 5}, {"count": 0},
-                {"concurrent": 0}, {"concurrent": 11}):
+                {"concurrent": 0}, {"concurrent": 11}, {"day_keep": {7: 30}}, {"day_keep": {-1: 30}},
+                {"day_keep": {4: 101}}, {"day_keep": {4: -1}}, {"day_keep": {4: 10}},
+                {"day_keep": {4: True}}, {"day_keep": {4: 30.5}}, {"day_keep": {4.5: 30}},
+                {"day_keep": {"04": 30}}, {"day_keep": {"+4": 30}}, {"day_keep": {"99": ""}},
+                {"day_keep": {4: 50, "4": 30}}):
         with pytest.raises(ValueError):
             NoWasteRule(**bad)
+    ok = NoWasteRule(keep=10, day_keep={"4": 50, "5": None, "6": ""})
+    assert ok.day_keep == {4: 50}
+    assert NoWasteRule(keep=0, day_keep={0: 0, 5: 100}).day_keep == {0: 0, 5: 100}
 
 
 def test_api(c):  # noqa: F811
@@ -236,6 +243,12 @@ def test_api(c):  # noqa: F811
     assert c.put(url, json=body).status_code == 403
     assert c.get(url).json()["rules"]["claude"]["enabled"] is False         # off until the owner turns it on
     assert c.put(url, json=body, headers=h).json()["rules"]["claude"]["keep"] == 30
+    saved = c.put(url, json={"timezone": TZ, "claude": {"enabled": True, "keep": 10, "day": 4,
+                                                        "day_keep": {"4": 50, "5": 30, "6": 10}}}, headers=h)
+    assert saved.status_code == 200
+    assert saved.json()["rules"]["claude"]["day_keep"] == {"4": 50, "5": 30, "6": 10}
+    bad = c.put(url, json={"timezone": TZ, "claude": {"enabled": True, "keep": 20, "day_keep": {"6": 10}}}, headers=h)
+    assert bad.status_code == 422 and isinstance(bad.json()["detail"], str) and "Sunday" in bad.json()["detail"]
     assert c.put(url, json={"timezone": "Mars/Base"}, headers=h).status_code == 422
     kinds = {k: c.post("/api/machines", json={"name": k, "host": "192.0.2.1", "username": "root", "agent_kind": k},
                        headers=h).json()["id"] for k in ("claude", "hermes", "antigravity")}
@@ -295,3 +308,132 @@ async def test_weekly_budget_skips_exhausted_queue_entry(tmp_path):
     await e.usage.read_limits(True)
     assert [t.name for t in nw._due(e.store.config.tasks, RESET)] == ["next"]
     assert len(nw._due(e.store.config.tasks, RESET + 604800)) == 2
+
+
+async def test_day_keep_limits_each_day_and_resumes_at_midnight(tmp_path):
+    mon_reset = at("2026-12-28T09:00")
+    fri = at("2026-12-25T00:00")
+    sat = at("2026-12-26T00:00")
+    sun = at("2026-12-27T00:00")
+    e, nw = setup(tmp_path, ("a", {}), ("b", {}),
+                  day=4, time="00:00", keep=10, day_keep={4: 50, 5: 30, 6: 10})
+    e.usage.resets, e.usage.used = mon_reset, 40.0                          # 60% left on Friday
+    assert await tick(e, nw, fri + 300) == ["a"]
+    e.usage.used = 50.0                                                     # 50% left -> Friday limit reached
+    assert await tick(e, nw, fri + 4000) == []
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], fri + 4000)
+    assert (st["state"], st["keep"], st["resume"], st["resume_keep"]) == ("day_reached", 50, sat, 30)
+    assert await tick(e, nw, sat - 1800) == []                              # Friday 23:30: sleeps until Sat 00:00
+    assert await tick(e, nw, sat) == ["b"]                                  # Saturday 00:00: resumes immediately (keep 30%)
+    e.usage.used = 70.0                                                     # 30% left -> Saturday limit reached
+    assert await tick(e, nw, sat + 3700) == []
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], sat + 3700)
+    assert (st["state"], st["keep"], st["resume"], st["resume_keep"]) == ("day_reached", 30, sun, 10)
+    assert await tick(e, nw, sun - 1200) == []
+    assert await tick(e, nw, sun) == ["a"]                                  # Sunday 00:00: resumes (keep 10%)
+    e.usage.used = 90.0                                                     # 10% left -> weekly end goal reached
+    assert await tick(e, nw, sun + 3700) == []
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], sun + 3700)
+    assert (st["state"], st["keep"], st["resume"], st["resume_keep"]) == ("reached", 10, None, None)
+
+
+async def test_day_keep_skips_paused_days_and_falls_back_to_end_goal(tmp_path):
+    mon_reset = at("2026-12-28T09:00")
+    fri = at("2026-12-25T12:00")
+    sun = at("2026-12-27T00:00")
+    mon = at("2026-12-28T00:00")
+    rule = NoWasteRule(enabled=True, day=4, keep=10, day_keep={4: 50, 5: 100, 6: 20})
+    assert effective_keep(rule, fri, TZ) == 50
+    assert effective_keep(rule, at("2026-12-26T12:00"), TZ) == 100
+    assert effective_keep(rule, mon + 60, TZ) == 10                         # unset weekday falls back to end goal
+    assert next_resume(mon_reset, fri, 45.0, rule, TZ) == (sun, 20)         # skips paused Saturday (100%)
+    assert next_resume(mon_reset, fri, 15.0, rule, TZ) == (mon, 10)         # skips Sat (100%) and Sun (20%)
+    assert next_resume(at("2026-12-27T23:00"), sun + 3600, 20.0, rule, TZ) is None  # reset before Monday
+    e, nw = setup(tmp_path, ("a", {}), day=4, keep=10, day_keep={4: 50, 5: 100, 6: 20})
+    e.usage.resets, e.usage.used = mon_reset, 85.0                          # 15% left on Sunday -> waits for Monday
+    assert await tick(e, nw, sun + 3600) == []
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], sun + 3600)
+    assert (st["state"], st["resume"], st["resume_keep"]) == ("day_reached", mon, 10)
+    assert await tick(e, nw, mon + 60) == ["a"]                             # Monday before reset uses end goal 10%
+
+
+async def test_slow_probe_crossing_midnight_respects_new_day_and_reset(tmp_path):
+    mon_reset = at("2026-12-28T09:00")
+    fri_late = at("2026-12-25T23:59:55")
+    sat_early = at("2026-12-26T00:00:05")
+    e, nw = setup(tmp_path, ("once", {"repeat": "once"}),
+                  day=4, time="00:00", keep=10, day_keep={4: 20, 5: 100})
+    e.usage.resets, e.usage.used = mon_reset, 0.0                           # 100% left; Saturday 100% still pauses
+    clock = [fri_late]
+    nw._now = lambda: clock[0]
+    read = e.usage.read_limits
+
+    async def cross_midnight(refresh):
+        clock[0] = sat_early
+        e.usage.now = sat_early
+        await read(refresh)
+
+    e.usage.read_limits = cross_midnight
+    await nw.tick()
+    await _settle(e.scheduler)
+    assert not e.scheduler.st(e.store.config.tasks[0].id)["runs"]
+    assert e.store.config.tasks[0].enabled is True                          # one-time task was not consumed
+
+    # Also: probe returning a reading older than FRESH_S after the await must not start.
+    nw.changed()
+    clock[0] = at("2026-12-27T01:00:00")
+
+    async def stale_probe(refresh):
+        e.usage.now = clock[0] - 5
+        await read(refresh)
+        clock[0] += 70                                                      # 75 s old by the time read returns
+
+    e.usage.read_limits = stale_probe
+    await nw.tick()
+    await _settle(e.scheduler)
+    assert not e.scheduler.st(e.store.config.tasks[0].id)["runs"]
+
+
+async def test_antigravity_remaining_fraction_exact_threshold(tmp_path):
+    from telerouter.usage import antigravity_limits
+
+    mon_reset = at("2026-12-28T09:00")
+    fri = at("2026-12-25T12:00")
+    e, nw = setup(tmp_path, ("gem", {"model": "gemini-pro"}))
+    e.store.config.machines[0].agent_kind = "antigravity"
+    nw.cfg.antigravity = NoWasteRule(enabled=True, day=4, keep=10, day_keep={4: 55})
+    iso = dt.datetime.fromtimestamp(mon_reset, dt.timezone.utc).isoformat()
+    parsed = antigravity_limits({"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini", "buckets": [
+        {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.9, "reset_time": iso},
+        {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.55, "reset_time": iso}]}]}}})
+    key = ("u@h:22", "antigravity")
+    e.usage.limits[key], e.usage.read_at[key] = parsed, fri
+    st = nw.look("antigravity", next(iter(nw.accounts("antigravity").values())), fri)
+    assert st["left"] == 55.0 and st["state"] == "day_reached"
+    assert await tick(e, nw, fri) == []
+
+
+async def test_reached_backoff_caps_at_reset_and_done_beats_day_reached(tmp_path):
+    # Reset at Sunday 09:00 with start also Sunday 09:00: a check at 08:59 must wake at 09:00, not 09:59.
+    e, nw = setup(tmp_path, ("a", {}), day=6, time="09:00", keep=10)
+    e.usage.resets, e.usage.used = RESET, 90.0
+    assert await tick(e, nw, RESET - 60) == []
+    assert next(iter(nw.again.values())) == RESET
+    e.usage.resets, e.usage.used = RESET + 7 * 86400, 0.0
+    assert await tick(e, nw, RESET + 5) == ["a"]
+
+    # A weekly-only task that already ran this week must report "done", not promise a midnight resume.
+    mon_reset = at("2026-12-28T09:00")
+    fri = at("2026-12-25T12:00")
+    e2, nw2 = setup(tmp_path, ("weekly", {"repeat": "week"}), day=4, keep=10, day_keep={4: 50, 5: 30})
+    e2.usage.resets, e2.usage.used = mon_reset, 40.0
+    assert await tick(e2, nw2, fri) == ["weekly"]
+    e2.usage.used = 50.0
+    st = nw2.look("claude", nw2.accounts("claude")[("claude", "a@b")], fri + 60)
+    assert st["state"] == "done" and st["resume"] is None
+
+    # Reset exactly at midnight: next_resume stops at resets and keep=0 allows running down to 0%.
+    sun_mid = at("2026-12-27T00:00")
+    rule = NoWasteRule(enabled=True, day=4, keep=0, day_keep={4: 20, 5: 0})
+    assert next_resume(sun_mid, at("2026-12-26T12:00"), 0.0, rule, TZ) is None
+    assert next_resume(sun_mid, at("2026-12-25T12:00"), 20.0, rule, TZ) == (at("2026-12-26T00:00"), 0)

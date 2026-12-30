@@ -413,10 +413,12 @@ It is off until you turn it on there.
   spent; Claude's only if T3 Code runs on that machine too, because Claude Code does not report them.
 - Keys: `C`, `T`, `L` and `N` switch between Cost, Tokens, Limits and No waste.
 
-**No waste** runs tasks on usage that would otherwise expire. For each subscription, set the share of the week you want
-to keep (e.g. 20%), a start day and time (e.g. Saturday 00:00), an interval, how many tasks to start each time and how many may run at the same time. Then
-add tasks you would not normally spend usage on. From the start until the week resets, the next tasks start at each
-interval while more than your share is left.
+**No waste** runs tasks on usage that would otherwise expire. For each subscription, set the weekly end goal you want
+to keep (e.g. 10%), optional per-day reserves for individual weekdays (e.g. Friday 50%, Saturday 30%, Sunday 10% — blank
+uses the weekly end goal, 100 prevents new automatic starts that day), a start day and time (e.g. Friday 00:00), an
+interval, how many tasks to start each time and how many may run at the same time. Then add tasks you would not normally
+spend usage on. From the start until the week resets, the next tasks start at each interval while more than the active
+day's reserve is left, and resume on the next day whose reserve is lower.
 
 - Use **Claude**, **Codex**, **Antigravity** (Gemini) or **Antigravity 3P** (Claude/GPT through Antigravity).
   Each has its own schedule and reserve. Select an explicit model for either Antigravity queue.
@@ -431,7 +433,8 @@ interval while more than your share is left.
 - They run in sessions on a machine with Claude Code, Codex or Antigravity, not in your assistant's conversation, so it stays free.
 - telerouter reads the real limit before every round; without an answer nothing starts. It also waits while less than
   10% of the 5-hour session is left.
-- A task that is running when your share is reached is finished, so the week can end a little below it.
+- A task without a task budget that is already running when a daily or weekly reserve is reached finishes on its own, so
+  the day or week can end a little below it; tasks with a per-run or weekly budget stop mid-run if the active reserve is hit.
 
 The page follows [T3 Code](https://github.com/pingdotgg/t3code)'s usage page ([THIRD_PARTY.md](THIRD_PARTY.md)).
 

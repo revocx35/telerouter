@@ -2516,9 +2516,11 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
     @app.post("/api/usage/limits")
     async def usage_limits(body: UsageRefresh):
         try:
-            return await engine.usage.read_limits(True, automatic=body.automatic)
+            out = await engine.usage.read_limits(True, automatic=body.automatic)
         except UsageError as e:
             raise HTTPException(409, str(e)) from e
+        engine.no_waste.changed()
+        return out
 
     @app.put("/api/usage/enabled")
     async def usage_enabled(body: UsageEnabled):
@@ -2547,12 +2549,14 @@ def create_app(settings: Settings, tls: TlsFiles, logbuf: LogBuffer | None = Non
         return engine.no_waste.info()
 
     @app.put("/api/usage/no-waste")
-    async def no_waste_save(body: NoWasteSettings):
+    async def no_waste_save(payload: dict):
+        body = merge(NoWasteSettings, None, payload)
         cfg.usage.no_waste = body
         store.save()
         engine.no_waste.changed()
         log.info("no waste tasks: %s", ", ".join(
-            f"{p} keep {r.keep}%" if r.enabled else f"{p} off" for p, r in body if p != "timezone"))
+            f"{p} keep {r.keep}%" + (f" ({len(r.day_keep)} daily)" if r.day_keep else "")
+            if r.enabled else f"{p} off" for p, r in body if p != "timezone"))
         return engine.no_waste.info()
 
     # -- static UI ---------------------------------------------------------------------------------------------------

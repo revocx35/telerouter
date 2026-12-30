@@ -1239,7 +1239,8 @@ class UsagePrices(BaseModel):
 class NoWasteRule(BaseModel):
     """When the no waste tasks of one subscription run (nowaste.py)."""
     enabled: bool = False
-    keep: int = Field(default=20, ge=0, le=95)                 # % of the week to leave
+    keep: int = Field(default=20, ge=0, le=95)                 # % of the week to leave (end goal)
+    day_keep: dict[int, int] = Field(default_factory=dict)     # optional weekday (0 = Mon .. 6 = Sun) -> min % left
     day: int = Field(default=5, ge=0, le=6)                    # 0 = Monday
     time: str = "00:00"
     every_minutes: int = Field(default=60, ge=15, le=24 * 60)
@@ -1253,6 +1254,48 @@ class NoWasteRule(BaseModel):
         if isinstance(data, dict) and "count" in data and "concurrent" not in data:
             data = {**data, "concurrent": data["count"]}
         return data
+
+    @field_validator("day_keep", mode="before")
+    @classmethod
+    def _day_keep_raw(cls, v):
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise ValueError("per-day limits must be a mapping of weekday to percent")
+        out: dict[int, int] = {}
+        seen: set[int] = set()
+        for k, val in v.items():
+            if isinstance(k, bool) or not (
+                (isinstance(k, int) and 0 <= k <= 6)
+                or (isinstance(k, str) and len(k) == 1 and "0" <= k <= "6")
+            ):
+                raise ValueError("weekdays must be 0 (Monday) to 6 (Sunday)")
+            day = int(k)
+            if day in seen:
+                raise ValueError("duplicate weekday in per-day limits")
+            seen.add(day)
+            if val is None or val == "":
+                continue
+            if isinstance(val, bool):
+                raise ValueError("per-day limits must be whole percentages (0-100)")
+            if isinstance(val, float) and not val.is_integer():
+                raise ValueError("per-day limits must be whole percentages (0-100)")
+            try:
+                pct = int(val)
+            except (TypeError, ValueError) as e:
+                raise ValueError("per-day limits must be whole percentages (0-100)") from e
+            if not 0 <= pct <= 100:
+                raise ValueError("per-day limits must be between 0 and 100")
+            out[day] = pct
+        return dict(sorted(out.items()))
+
+    @model_validator(mode="after")
+    def _day_keep_floor(self):
+        days = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        for d, pct in self.day_keep.items():
+            if pct < self.keep:
+                raise ValueError(f"{days[d]} keep ({pct}%) cannot be lower than the end goal ({self.keep}%)")
+        return self
 
     @field_validator("time")
     @classmethod

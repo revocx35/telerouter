@@ -75,11 +75,44 @@ def period_start(resets: float, rule: NoWasteRule, tz: str) -> float:
     raise AssertionError("a week has every weekday")
 
 
+def remaining_pct(used: float) -> float:
+    """Remaining quota percent, rounded so IEEE-754 noise (e.g. 100 - (1 - 0.55) * 100) stays exact."""
+    return round(100.0 - used, 6)
+
+
+def day_keep_for(rule: NoWasteRule, weekday: int) -> int:
+    """Minimum % of the week to leave on `weekday` (0 = Monday)."""
+    return max(rule.keep, rule.day_keep.get(weekday, rule.keep))
+
+
+def effective_keep(rule: NoWasteRule, now: float, tz: str) -> int:
+    """Minimum % of the week to leave right now, in `tz`."""
+    return day_keep_for(rule, dt.datetime.fromtimestamp(now, ZoneInfo(tz)).weekday())
+
+
+def next_resume(resets: float, now: float, left: float, rule: NoWasteRule, tz: str) -> tuple[float, int] | None:
+    """Next local midnight before `resets` whose daily keep is below `left`, or None."""
+    if not rule.day_keep:
+        return None
+    zone = ZoneInfo(tz)
+    cur = dt.datetime.fromtimestamp(now, zone).date()
+    for offset in range(1, 8):
+        d = cur + dt.timedelta(days=offset)
+        ts = dt.datetime(d.year, d.month, d.day, 0, 0, tzinfo=zone).timestamp()
+        if ts >= resets:
+            break
+        k = day_keep_for(rule, d.weekday())
+        if k < left:
+            return ts, k
+    return None
+
+
 class NoWaste:
     def __init__(self, engine: "Engine"):
         self.engine = engine
         self.again: dict[tuple, float] = {}            # account -> do not look before
         self.lock = asyncio.Lock()
+        self._now = time.time
 
     @property
     def cfg(self):
@@ -141,11 +174,12 @@ class NoWaste:
         return self._last(t) + GAP_S if runs else 0.0
 
     def look(self, prov: str, account: dict, now: float) -> dict:
-        """What the last reading says: {"state", "left", "session_left", "start", "resets", "next", "read", "running"}."""
+        """What the last reading says: {"state", "left", "session_left", "start", "resets", "next", "read", "running",
+        "keep", "resume", "resume_keep"}."""
         usage, rule = self.engine.usage, getattr(self.cfg, prov)
         running = [t for t in account["tasks"] if t.id in self.engine.scheduler.running]
         out = {"state": "unknown", "left": None, "session_left": None, "start": None, "resets": None, "next": None,
-               "read": 0.0, "running": [t.name for t in running]}
+               "read": 0.0, "running": [t.name for t in running], "keep": rule.keep, "resume": None, "resume_keep": None}
         probe = "antigravity" if prov in AG_GROUPS else prov
         for source in account["sources"]:
             info, read = usage.limits.get((source, probe)), usage.read_at.get((source, probe), 0.0)
@@ -158,8 +192,8 @@ class NoWaste:
             if prov in AG_GROUPS and not session:
                 out.update(read=read, state="unknown", left=None, resets=None, session_left=None)
                 continue
-            out.update(read=read, left=100 - week["used"], state="unknown",
-                       session_left=100 - session["used"] if session else None,
+            out.update(read=read, left=remaining_pct(week["used"]), state="unknown",
+                       session_left=remaining_pct(session["used"]) if session else None,
                        resets=week["resets_at"] / 1000 if week["resets_at"] else None)
         if out["left"] is None:
             return out
@@ -168,14 +202,23 @@ class NoWaste:
         if out["resets"] <= now:                       # this reading is of the week before
             return out
         out["start"] = period_start(out["resets"], rule, self.cfg.timezone)
+        out["keep"] = effective_keep(rule, max(now, out["start"]), self.cfg.timezone)
         last = max((self._last(t) for t in account["tasks"] if t.repeat != "continuous"), default=0.0)
         out["next"] = max(out["start"], last + rule.every_minutes * 60)
         if not rule.enabled:
             out["state"] = "off"
         elif now < out["start"]:
             out["state"] = "waiting"
-        elif out["left"] <= rule.keep:
-            out["state"] = "reached"
+        elif out["left"] <= out["keep"]:
+            nxt = next_resume(out["resets"], now, out["left"], rule, self.cfg.timezone)
+            if nxt:
+                if not self._due(account["tasks"], out["resets"]) and not running:
+                    out["state"] = "done"
+                else:
+                    out["state"] = "day_reached"
+                    out["resume"], out["resume_keep"] = nxt
+            else:
+                out["state"] = "reached"
         elif out["session_left"] is not None and out["session_left"] < SESSION_MIN:
             out["state"] = "session"
         elif not self._due(account["tasks"], out["resets"]) and not running:
@@ -227,9 +270,10 @@ class NoWaste:
                 if getattr(self.cfg, prov).enabled:
                     for key, account in self.accounts(prov).items():
                         if any(t.enabled for t in account["tasks"]):
-                            await self._round(prov, key, account, now or time.time())
+                            await self._round(prov, key, account, now)
 
-    async def _round(self, prov: str, key: tuple, account: dict, now: float) -> None:
+    async def _round(self, prov: str, key: tuple, account: dict, fixed_now: float | None) -> None:
+        now = self._now() if fixed_now is None else fixed_now
         if self.again.get(key, 0) > now:
             return
         rule = getattr(self.cfg, prov)
@@ -237,6 +281,8 @@ class NoWaste:
         picks = self._picks(account, s, rule, now)
         if now - s["read"] > (FRESH_S if picks else KNOWN_S) or (s["resets"] or now + 1) <= now:
             await self.engine.usage.read_limits(True)
+            if fixed_now is None:
+                now = self._now()
             # rules and tasks may have changed meanwhile (that takes up to 90 s): use the current ones
             ids, rule = {t.id for t in account["tasks"]}, getattr(self.cfg, prov)
             account = account | {"tasks": [t for t in self.engine.store.config.tasks if t.id in ids
@@ -249,11 +295,18 @@ class NoWaste:
         if not rule.enabled:                           # turned off while the limits were read
             return
         if s["state"] != "active":
-            wait = KNOWN_S if s["state"] in ("waiting", "reached") else RETRY_S
-            self.again[key] = min(now + wait, s["start"]) if s["state"] == "waiting" else now + wait
+            wait = KNOWN_S if s["state"] in ("waiting", "reached", "day_reached") else RETRY_S
+            until = None
+            if s["state"] == "waiting":
+                until = s["start"]
+            elif s["state"] == "day_reached":
+                until = s["resume"]
+            elif s["resets"] and s["resets"] > now:
+                until = s["resets"]
+            self.again[key] = min(now + wait, until) if until else now + wait
             return
         for t in picks:
-            log.info("no waste: %s has %.0f%% of the week left (keep %d%%), starting %s", prov, s["left"], rule.keep, t.name)
+            log.info("no waste: %s has %.0f%% of the week left (keep %d%%), starting %s", prov, s["left"], s["keep"], t.name)
             if t.repeat == "once":
                 t.enabled = False
                 self.engine.store.save()
@@ -271,7 +324,7 @@ class NoWaste:
 
     # -- UI -----------------------------------------------------------------------------------------------
     def info(self) -> dict:
-        now, hosts = time.time(), self.engine.usage.hosts()
+        now, hosts = self._now(), self.engine.usage.hosts()
         return {"rules": self.cfg.model_dump(), "session_min": SESSION_MIN, "accounts": [
             {"provider": prov, "continuous": any(t.enabled and t.repeat == "continuous" for t in a["tasks"]),
              "rounds": any(t.enabled and t.repeat != "continuous" for t in a["tasks"]),

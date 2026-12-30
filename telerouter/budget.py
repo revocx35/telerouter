@@ -4,7 +4,7 @@ import hashlib
 import statistics
 import time
 
-from .nowaste import AG_GROUPS, quota_group, quota_key, quota_windows
+from .nowaste import AG_GROUPS, effective_keep, quota_group, quota_key, quota_windows, remaining_pct
 
 
 class BudgetStop(Exception):
@@ -151,8 +151,9 @@ class Budget:
             if not room:
                 reason = "Weekly task budget reached"
         if t.schedule == "nowaste":
-            rule = getattr(self.scheduler.engine.store.config.usage.no_waste, self.group)
-            if rule.enabled and 100 - value <= rule.keep:
+            nw = self.scheduler.engine.store.config.usage.no_waste
+            rule = getattr(nw, self.group)
+            if rule.enabled and remaining_pct(value) <= effective_keep(rule, time.time(), nw.timezone):
                 reason = "No waste reserve reached"
         if value >= 100:
             reason = "Subscription quota exhausted"

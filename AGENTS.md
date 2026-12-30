@@ -50,6 +50,7 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - No waste uses config task order within each subscription. Keep Antigravity Gemini and 3P rules
   separate, require explicit models and read both windows from the matching raw quota group.
   The Usage display filter must never change which quota a task spends.
+  Optional per-day reserves (`day_keep`, weekdays `0..6`, values `keep..100`) act as daily floors above the weekly end goal (`keep`); keep scheduling, `next_resume` and `budget.py` on `remaining_pct()` and refresh the clock after `read_limits()` before checking the active weekday or freshness.
 
 - Keep admin username changes under Account. Reuse setup validation and require the current password.
   Rotate the session and preserve TOTP and SSO settings.

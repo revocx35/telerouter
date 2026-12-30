@@ -788,16 +788,19 @@ Token history and subscription limits of Claude Code, Codex and Antigravity, off
   `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/options`, `PUT /api/usage/prices`,
   `GET|PUT /api/usage/no-waste`.
 
-**No waste tasks** (`nowaste.py`, 0.44). `config.usage.no_waste` has a rule per provider (`enabled`, `keep` %, `day`,
-`time`, `every_minutes`, `count`, `concurrent`) and a time zone. The tasks are `ScheduledTask`s with `schedule: "nowaste"` (no clock:
-`cron.next_run` gives None; sessions only, on a Claude Code, Codex or Antigravity machine) and `repeat` always | continuous | week | once; the
+**No waste tasks** (`nowaste.py`, 0.44; per-day reserves 0.55). `config.usage.no_waste` has a rule per provider (`enabled`,
+`keep` % weekly end goal, optional `day_keep` mapping weekday `0..6` to a daily floor in `keep..100`, `day`, `time`,
+`every_minutes`, `count`, `concurrent`) and an explicit `timezone` preserved across saves. The tasks are `ScheduledTask`s
+with `schedule: "nowaste"` (no clock: `cron.next_run` gives None; sessions only, on a Claude Code, Codex or Antigravity machine) and `repeat` always | continuous | week | once; the
 scheduler runs them with `trigger: "nowaste"`. `NoWaste.tick()` (30 s) groups them per subscription (provider + account
 email, so two machines on one account share a week) and starts up to `count` per round, with
 at most `concurrent` running, when all of this holds:
 
 * now is between `period_start` (the last start day and time *before* the reported weekly reset) and that reset;
 * `every_minutes` have passed since the last no waste start that was not a continuous task (taken from the run history, so a restart keeps the pace);
-* limits read in the last 60 s say more than `keep` is left, and at least 10% of the session window. No answer, no start.
+* limits read in the last 60 s (checked against a refreshed clock after `read_limits()` returns) say more than `effective_keep` (`max(keep, day_keep[weekday])`, compared with `remaining_pct()` to avoid float noise) is left, and at least 10% of the session window. No answer, no start.
+
+When `left <= effective_keep` and eligible tasks remain, `next_resume()` looks ahead to local midnights before `resets` for the next weekday with a lower reserve (`state: "day_reached"`, backoff capped at that midnight); otherwise `state` is `"reached"` (backoff capped at `resets` so a new week starts promptly). Manual limit refreshes (`POST /api/usage/limits`) clear `again` so a reset credit takes effect on the next tick. Ordinary running tasks finish on their own when a daily or weekly reserve is reached; tasks with a per-run or weekly budget (`budget.py`) check `effective_keep` mid-run and stop with `"No waste reserve reached"`.
 
 Since 0.52 the admin saves the ordered task IDs with `PUT /api/usage/no-waste/{provider}/order`.
 The first eligible task in config order goes first. Persistent tasks rotate to the back within their account on start.

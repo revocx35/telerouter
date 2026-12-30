@@ -158,3 +158,44 @@ async def test_antigravity_group(tmp_path, model, expected):
         for kind in ("session", "weekly")]})
     t = task(target="new_session", machine_id=m.id, model=model, week_limit_pct=10)
     assert (await Budget(s, t, {}).read())[1] == expected
+
+
+async def test_nowaste_budget_respects_day_keep_and_antigravity_rounding(tmp_path, monkeypatch):
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+
+    fri = dt.datetime(2026, 12, 25, 23, 55, tzinfo=ZoneInfo("UTC")).timestamp()
+    sat = dt.datetime(2026, 12, 26, 0, 5, tzinfo=ZoneInfo("UTC")).timestamp()
+    now = [fri]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+
+    # 1. Friday keep 55% with Antigravity float noise ((1 - 0.55) * 100 = 44.99999999999999).
+    ag_used_55_left = (1.0 - 0.55) * 100.0
+    s = fixture(tmp_path, 40.0, ag_used_55_left)
+    m = s.engine.store.config.machines[0]
+    s.engine.machine_rts[m.id].conn = object()
+    nw = s.engine.store.config.usage.no_waste
+    nw.timezone = "UTC"
+    nw.claude.enabled = True
+    nw.claude.keep = 10
+    nw.claude.day_keep = {4: 55, 5: 30}
+    t = task(schedule="nowaste", target="new_session", machine_id=m.id, run_limit_pct=30)
+    b = Budget(s, t, {})
+    await b.sample()
+    with pytest.raises(BudgetStop, match="No waste reserve"):
+        await b.sample()
+
+    # 2. Crossing midnight into Saturday (keep 30%): 55% left is now well above reserve.
+    now[0] = sat
+    s2 = fixture(tmp_path, ag_used_55_left, 70.0)
+    m2 = s2.engine.store.config.machines[0]
+    s2.engine.machine_rts[m2.id].conn = object()
+    nw2 = s2.engine.store.config.usage.no_waste
+    nw2.timezone = "UTC"
+    nw2.claude.enabled = True
+    nw2.claude.keep = 10
+    nw2.claude.day_keep = {4: 55, 5: 30}
+    b2 = Budget(s2, task(schedule="nowaste", target="new_session", machine_id=m2.id, run_limit_pct=50), {})
+    await b2.sample()
+    with pytest.raises(BudgetStop, match="No waste reserve"):
+        await b2.sample()
