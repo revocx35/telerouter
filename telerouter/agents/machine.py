@@ -444,7 +444,7 @@ class MachineRuntime:
         self.refresh()
 
     # -- starting a session ---------------------------------------------------------------------------
-    def launch_command(self, name: str, files_dir: str = "", model: str = "", resume: str = "") -> str:
+    def launch_command(self, name: str, files_dir: str = "", model: str = "", resume: str = "", effort: str = "") -> str:
         """The agent's command line. `files_dir` (Sessions API): a folder on the machine holding settings.json,
         mcp.json and extra-ca.pem for this session only (Claude Code). `model` (Sessions API, scheduled tasks)
         overrides the machine's new-session model. `resume` (Claude Code): a conversation id to continue."""
@@ -466,6 +466,8 @@ class MachineRuntime:
             args += ["--settings", f"{files_dir}/settings.json", "--mcp-config", f"{files_dir}/mcp.json"]
         if model:
             args += ["--model", model]
+        if effort in ("low", "medium", "high"):
+            args += ["--effort", effort]
         if m.new_session_permission_mode != "default":
             args += ["--permission-mode", m.new_session_permission_mode]
         cmd = " ".join(ssh.q(a) for a in args)
@@ -475,7 +477,7 @@ class MachineRuntime:
         return cmd
 
     async def new_session(self, name: str, workdir: str = "~", by_admin: bool = False, by_api: bool = False,
-                          files_dir: str = "", model: str = "", resume: str = "", job_servers=()) -> dict:
+                          files_dir: str = "", model: str = "", resume: str = "", job_servers=(), effort: str = "") -> dict:
         """Start a tmux session `name` with a fresh agent in `workdir` (created if missing); returns its listing.
         Agents need the machine's allow_new_sessions; the admin's scheduled tasks (`by_admin`) do not; the
         Sessions API (`by_api`) needs allow_api_sessions instead."""
@@ -519,7 +521,7 @@ class MachineRuntime:
             if name in self.managed:
                 raise AgentError("session already exists")
             self.managed[name] = {"kind": m.agent_kind, "path": path, "api": by_api,
-                                  "files": files_dir, "sid": resume, "model": model,
+                                  "files": files_dir, "sid": resume, "model": model, "effort": "",
                                   "api_workspace": writable,
                                   "job_servers": list(job_servers) if m.agent_kind != "claude" else []}
             self._save_sessions()
@@ -528,7 +530,7 @@ class MachineRuntime:
             return {"name": name, "command": m.agent_kind, "path": path}
         rest = workdir[1:].lstrip("/") if workdir.startswith("~") else ""
         target = ('"$HOME"' + (f"/{ssh.q(rest)}" if rest else "")) if workdir.startswith("~") else ssh.q(workdir)
-        inner = (f'{_paths()}; {self.launch_command(name, files_dir, model, resume)}; echo; echo "the agent exited"; '
+        inner = (f'{_paths()}; {self.launch_command(name, files_dir, model, resume, effort)}; echo; echo "the agent exited"; '
                  f'exec "${{SHELL:-sh}}" -l')
         out = await self._sh(f'{_paths()}; D={target}; {{ mkdir -p "$D" && tmux new-session -d -s {ssh.q(name)} '
                              f'-c "$D" {ssh.q(inner)} && printf "ok %s" "$D"; }} 2>&1')
@@ -788,7 +790,7 @@ class MachineRuntime:
             await asyncio.sleep(3 if mode == "clear" else 30)   # /compact takes a while
 
     async def ask(self, session: str, text: str, label: str, on_wait=None, header: str = "",
-                  timeout: float | None = None) -> str:
+                  timeout: float | None = None, effort: str = "", model: str = "") -> str:
         """Type a spoken request into `session` and return the agent's answer when its turn is over.
         With `header` the text is not a spoken request (a scheduled task): "[telerouter #nonce · header] text"."""
         if not SESSION_RE.match(session):
@@ -819,8 +821,9 @@ class MachineRuntime:
                         raise AgentError("Codex API workspace changed or is unavailable")
                 turn = Session(record["kind"], record["path"], remember, sid=record["sid"],
                                api_workspace=bool(workspace),
-                               job_servers=record.get("job_servers", ()), files=record["files"], model=record["model"] or (
+                               job_servers=record.get("job_servers", ()), files=record["files"], model=model or record["model"] or (
                                    self.machine.new_session_model if record["kind"] != "hermes" else ""),
+                               effort=effort or record.get("effort", ""),
                                permissions=self.machine.new_session_permission_mode,
                                events=None if record.get("api") else getattr(self.engine, "events", None), label=session)
                 prompt = with_summary(prompt, record.get("summary"))

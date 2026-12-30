@@ -414,11 +414,13 @@ It is off until you turn it on there.
 - Keys: `C`, `T`, `L` and `N` switch between Cost, Tokens, Limits and No waste.
 
 **No waste** runs tasks on usage that would otherwise expire. For each subscription, set the weekly end goal you want
-to keep (e.g. 10%), optional per-day reserves for individual weekdays (e.g. Friday 50%, Saturday 30%, Sunday 10% — blank
-uses the weekly end goal, 100 prevents new automatic starts that day), a start day and time (e.g. Friday 00:00), an
-interval, how many tasks to start each time and how many may run at the same time. Then add tasks you would not normally
-spend usage on. From the start until the week resets, the next tasks start at each interval while more than the active
-day's reserve is left, and resume on the next day whose reserve is lower.
+to keep (e.g. 10%), optional per-day reserves for individual weekdays (e.g. Friday 50%, Saturday 20%, Sunday 10% — blank
+uses the weekly end goal, 100 prevents new automatic starts that day, and days with an explicit daily reserve keep going
+even across a weekly reset or reset credit), a start day and time, an interval, a default queue model, a 5-hour session
+reserve with an optional sleep time frame where tasks may burn through the full session down to 0%, and **Panic mode**
+(which predicts how many parallel sessions are needed from average run usage and duration as a daily or weekly deadline
+approaches, scales persistent `new_session` tasks in parallel up to `Max parallel (panic)`, and raises model effort to
+`medium` or `high`, never higher).
 
 - Use **Claude**, **Codex**, **Antigravity** (Gemini) or **Antigravity 3P** (Claude/GPT through Antigravity).
   Each has its own schedule and reserve. Select an explicit model for either Antigravity queue.
@@ -431,10 +433,12 @@ day's reserve is left, and resume on the next day whose reserve is lower.
   when the last one ends, without waiting for the interval. It pauses for 10 minutes or more after a failed run and
   starts at most every 5 minutes. One task never runs twice at once; add a second task for that.
 - They run in sessions on a machine with Claude Code, Codex or Antigravity, not in your assistant's conversation, so it stays free.
-- telerouter reads the real limit before every round; without an answer nothing starts. It also waits while less than
-  10% of the 5-hour session is left.
-- A task without a task budget that is already running when a daily or weekly reserve is reached finishes on its own, so
-  the day or week can end a little below it; tasks with a per-run or weekly budget stop mid-run if the active reserve is hit.
+- telerouter reads the real limit before every round; without an answer nothing starts. It stops when the 5-hour session
+  window is at or below your configured session reserve (default 10%), unless currently inside your configured sleep burn
+  window where it can burn down to 0%.
+- A task without a task budget that is already running when a daily, weekly or session reserve is reached finishes on its
+  own, so the day or week can end a little below it; tasks with a per-run or weekly budget stop mid-run if the active
+  reserve is hit.
 
 The page follows [T3 Code](https://github.com/pingdotgg/t3code)'s usage page ([THIRD_PARTY.md](THIRD_PARTY.md)).
 

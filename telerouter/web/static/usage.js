@@ -418,30 +418,47 @@ function uPriceDialog(data, model, done) {
 const U_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const U_DAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+function uFormatRunning(list) {
+  const counts = new Map();
+  for (const name of list) counts.set(name, (counts.get(name) || 0) + 1);
+  return [...counts.entries()].map(([n, c]) => c > 1 ? `${n} ×${c}` : n).join(", ");
+}
+
 function uWasteState(a, rule, res) {
   const at = ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit", timeZone: res.rules.timezone });
   const left = a.left === null ? "" : `${Math.round(a.left)}% of the week left. `;
   if (!rule.enabled) return left + "Off.";
   if (!a.tasks_on) return left + "No task is turned on.";
-  const next = !a.rounds ? "Continuous tasks repeat" : a.next * 1000 > Date.now() ? `Next round ${at(a.next)}` : "Next round soon";
+  const next = !a.rounds ? "Continuous tasks repeat" : a.next && a.next * 1000 > Date.now() ? `Next round ${at(a.next)}` : "Next round soon";
   const keep = a.keep ?? rule.keep;
+  const sessKeep = a.session_keep ?? rule.session_keep ?? res.session_min;
+  const burnNote = a.session_burning ? ` (burning full session until ${rule.session_burn_end})` : "";
   const target = keep > rule.keep ? `today's ${keep}% reserve (end goal ${rule.keep}%)` : `${rule.keep}% is left`;
-  return (a.running.length ? `Running now: ${a.running.join(", ")}. ` : "") + left + ({
+  const resetTail = a.resets ? ` or the week resets ${at(a.resets)}` : "";
+  const resetParen = a.resets ? ` (week resets ${at(a.resets)})` : "";
+  const resetUntil = a.resets ? `the week resets ${at(a.resets)}` : "the next active day";
+  const sessWait = a.session_resume ? `resumes ${at(a.session_resume)}` : "waiting for it to reset";
+  const p = a.panic;
+  const activeText = p && p.active
+    ? `Panic: targeting ${p.slots} parallel (${p.effort} effort, ~${p.est_pct}% / ~${p.est_minutes}m avg${p.measured ? "" : " est."}, ~${p.runs_needed} runs before ${at(p.deadline)}), until ${target}${resetTail}${burnNote}.`
+    : `${next}${a.rounds && a.continuous ? "; continuous tasks repeat in between" : ""}, until ${target}${resetTail}${burnNote}.`;
+  return (a.running.length ? `Running now: ${uFormatRunning(a.running)}. ` : "") + left + ({
     unknown: "Waiting for the limits of this machine; nothing starts without them.",
     no_week: "This plan reports no weekly limit, so nothing starts.",
     not_begun: "A new week has not begun yet, so there is nothing to lose.",
-    waiting: `Starts ${at(a.start)}, the week resets ${at(a.resets)}.`,
-    day_reached: `Today's ${keep}% reserve is reached. Daily reserve drops to ${a.resume_keep}% ${at(a.resume)}; eligible tasks may run again then (week resets ${at(a.resets)}).`,
-    reached: `Your ${keep}% is reached: no more tasks until the week resets ${at(a.resets)}.`,
-    session: `Less than ${res.session_min}% of the session is left: waiting for it to reset.`,
-    done: `Every task had its turn, or its machine is not connected. The week resets ${at(a.resets)}.`,
-    active: `${next}${a.rounds && a.continuous ? "; continuous tasks repeat in between" : ""}, until ${target} or the week resets ${at(a.resets)}.` }[a.state] || "");
+    waiting: `Starts ${at(a.start)}${a.resets ? `, the week resets ${at(a.resets)}` : ""}.`,
+    day_reached: `Today's ${keep}% reserve is reached. Daily reserve drops to ${a.resume_keep}% ${at(a.resume)}; eligible tasks may run again then${resetParen}.`,
+    reached: `Your ${keep}% is reached: no more tasks until ${resetUntil}.`,
+    session: sessKeep > 0 ? `Session at ${Math.round(a.session_left ?? 0)}% (keeping ${sessKeep}%): ${sessWait}.` : `Session exhausted (0% left): ${sessWait}.`,
+    done: `Every task had its turn, or its machine is not connected.${a.resets ? ` The week resets ${at(a.resets)}.` : ""}`,
+    active: activeText }[a.state] || "");
 }
 function uWaste() {
-  const board = taskBoard(true), rules = el("div", { class: "u-rules" }), lines = {}, controls = {}, dirty = new Set();
+  let res = null, seq = 0;
+  const board = taskBoard(true, () => res?.rules), rules = el("div", { class: "u-rules" }), lines = {}, controls = {}, dirty = new Set();
   const tzInp = inp("timezone", "", { "aria-label": "Schedule time zone", placeholder: "Europe/Istanbul", spellcheck: "false" });
   tzInp.addEventListener("input", () => dirty.add("timezone"));
-  let res = null, seq = 0;
+  const modelCache = {};
   const draw = () => {
     for (const p of U_WASTE_ORDER) {
       const mine = res.accounts.filter(a => a.provider === p);
@@ -458,6 +475,30 @@ function uWaste() {
       input.min = k;
     }
   };
+  const loadQueueModels = async p => {
+    const c = controls[p];
+    const mids = res?.machine_ids?.[p] || [];
+    if (!c || !mids.length) return;
+    const ag = p.startsWith("antigravity");
+    const matches = m => (p === "antigravity_3p" ? /^(claude|gpt)/i : /^gemini/i).test(m.trim().split("/").pop());
+    const apply = (models, note) => c.picker.set(ag ? models.filter(matches) : models, note);
+    for (const mid of mids) {
+      if (modelCache[mid]?.complete) return apply(modelCache[mid].models, "");
+    }
+    c.picker.set([], "loading the models…");
+    let best = null;
+    for (const mid of mids) {
+      try {
+        const r = await api("GET", `/api/machines/${mid}/models`);
+        if (r.complete) {
+          modelCache[mid] = { models: r.models || [], complete: true };
+          return apply(r.models || [], "");
+        }
+        if (r.models?.length && !best) best = r.models;
+      } catch { /* try next machine; do not cache failures */ }
+    }
+    apply(best || [], best ? "model list incomplete (machine offline?): type a name" : "could not load models: type a name");
+  };
   const syncForm = () => {
     if (!dirty.has("timezone")) tzInp.value = res.rules.timezone || "";
     for (const p of U_WASTE_ORDER) {
@@ -470,6 +511,13 @@ function uWaste() {
       if (!dirty.has(c.every_minutes.name)) c.every_minutes.value = String(r.every_minutes);
       if (!dirty.has(c.count.name)) c.count.value = String(r.count);
       if (!dirty.has(c.concurrent.name)) c.concurrent.value = String(r.concurrent);
+      if (!dirty.has(c.model.name)) c.model.value = r.model || "";
+      if (!dirty.has(c.panic.name)) c.panic.checked = !!r.panic;
+      if (!dirty.has(c.panic_max.name)) c.panic_max.value = String(r.panic_max ?? 5);
+      if (!dirty.has(c.session_keep.name)) c.session_keep.value = String(r.session_keep ?? 10);
+      if (!dirty.has(c.session_burn.name)) c.session_burn.checked = !!r.session_burn;
+      if (!dirty.has(c.session_burn_start.name)) c.session_burn_start.value = r.session_burn_start || "23:00";
+      if (!dirty.has(c.session_burn_end.name)) c.session_burn_end.value = r.session_burn_end || "07:00";
       c.days.forEach((input, i) => {
         if (!dirty.has(input.name)) {
           const v = r.day_keep?.[String(i)] ?? r.day_keep?.[i];
@@ -480,7 +528,7 @@ function uWaste() {
     }
   };
   function card(p) {
-    const r = res.rules[p];
+    const r = res.rules[p], ag = p.startsWith("antigravity");
     const one = (k, input) => {
       input.name = p + "_" + k;
       input.addEventListener(input.type === "checkbox" || input.tagName === "SELECT" ? "change" : "input", () => dirty.add(input.name));
@@ -496,12 +544,27 @@ function uWaste() {
     const everyInp = one("every_minutes", num("", r.every_minutes, { min: 15, max: 1440, step: 1, required: true }));
     const countInp = one("count", num("", r.count, { min: 1, max: 5, step: 1, required: true }));
     const concInp = one("concurrent", num("", r.concurrent, { min: 1, max: 10, step: 1, required: true }));
+    const picker = modelPicker(p + "_model", r.model || "", true);
+    picker.input.placeholder = p === "antigravity" ? "Gemini model (optional)" : p === "antigravity_3p" ? "Claude/GPT model (optional)" : "Machine default";
+    picker.input.addEventListener("input", () => dirty.add(picker.input.name));
+    picker.input.addEventListener("change", () => dirty.add(picker.input.name));
+    picker.input.addEventListener("focus", () => loadQueueModels(p));
+    const panicChk = chk(p + "_panic", !!r.panic, "Panic mode");
+    const panicInp = panicChk.querySelector("input");
+    panicInp.addEventListener("change", () => dirty.add(panicInp.name));
+    const panicMaxInp = one("panic_max", num("", r.panic_max ?? 5, { min: 1, max: 10, step: 1, required: true }));
+    const sessKeepInp = one("session_keep", num("", r.session_keep ?? 10, { min: 0, max: 95, step: 1, required: true }));
+    const sessBurnChk = chk(p + "_session_burn", !!r.session_burn, "Burn full session during sleep");
+    const sessBurnInp = sessBurnChk.querySelector("input");
+    sessBurnInp.addEventListener("change", () => dirty.add(sessBurnInp.name));
+    const burnStartInp = one("session_burn_start", el("input", { type: "time", value: r.session_burn_start || "23:00", required: true }));
+    const burnEndInp = one("session_burn_end", el("input", { type: "time", value: r.session_burn_end || "07:00", required: true }));
     const dayInps = U_DAYS_SHORT.map((label, i) => {
       const val = r.day_keep?.[String(i)] ?? r.day_keep?.[i] ?? "";
       const input = one("day_keep_" + i, num("", val, { min: r.keep, max: 100, step: 1, placeholder: String(r.keep), inputmode: "numeric", "aria-label": `${U_DAYS[i]} keep at least (%)` }));
       return input;
     });
-    controls[p] = { enabled: enabledInp, keep: keepInp, day: daySel, time: timeInp, every_minutes: everyInp, count: countInp, concurrent: concInp, days: dayInps };
+    controls[p] = { enabled: enabledInp, keep: keepInp, day: daySel, time: timeInp, every_minutes: everyInp, count: countInp, concurrent: concInp, model: picker.input, picker, panic: panicInp, panic_max: panicMaxInp, session_keep: sessKeepInp, session_burn: sessBurnInp, session_burn_start: burnStartInp, session_burn_end: burnEndInp, days: dayInps };
     keepInp.addEventListener("input", () => syncKeep(p));
     return el("section", { class: "u-rule" },
       el("div", { class: "u-between" }, el("h2", { class: "u-who" }, uMark(p === "antigravity_3p" ? "antigravity" : p), p === "antigravity_3p" ? "Antigravity 3P" : p === "claude" ? "Claude" : U_PROVIDERS[p].label), enabledChk),
@@ -514,10 +577,24 @@ function uWaste() {
           field("Every (minutes)", everyInp),
           field("Tasks each time", countInp),
           field("Most at the same time", concInp)),
+        el("div", { class: "u-model-row" },
+          field("Default model", picker.el, ag ? "Prefilled for new tasks in this queue (Antigravity tasks require an explicit model)." : "Used by tasks in this queue without their own model.")),
+        el("div", { class: "u-session-row" },
+          el("div", { class: "u-fields" },
+            field("Keep session at least (%)", sessKeepInp),
+            el("div", { class: "u-panic-toggle" }, sessBurnChk),
+            field("Sleep from", burnStartInp),
+            field("Until", burnEndInp)),
+          el("p", { class: "hint" }, "Stops starting tasks when the 5-hour session window is at or below this reserve. During the sleep window (schedule time zone), tasks may burn through the entire session down to 0%.")),
+        el("div", { class: "u-panic-row" },
+          el("div", { class: "u-fields" },
+            el("div", { class: "u-panic-toggle" }, panicChk),
+            field("Max parallel (panic)", panicMaxInp)),
+          el("p", { class: "hint" }, "When behind today's reserve or the weekly reset, predicts sessions needed from average run usage, scales persistent new-session tasks in parallel up to the cap, and raises effort to medium or high (never above high).")),
         el("div", { class: "u-day-keep" },
           el("span", { class: "u-day-label" }, "Daily keep at least (%)"),
           el("div", { class: "u-days" }, dayInps.map((input, i) => el("label", { class: "f u-day-cell" }, el("span", {}, U_DAYS_SHORT[i]), input))),
-          el("p", { class: "hint" }, "Optional minimum left per weekday (at least the weekly end goal above). Blank uses the end goal; 100 prevents new automatic starts that day."))));
+          el("p", { class: "hint" }, "Optional minimum left per weekday (at least the weekly end goal above). Blank uses the end goal; 100 prevents new automatic starts that day. Days with a daily limit stay active even across a reset."))));
   }
   async function save() {
     for (const input of [tzInp, ...rules.querySelectorAll("input, select")]) {
@@ -536,7 +613,7 @@ function uWaste() {
         const v = d[p + "_day_keep_" + i];
         if (v !== null && v !== undefined && v !== "") day_keep[String(i)] = v;
       }
-      out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day_keep, day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"], concurrent: d[p + "_concurrent"] };
+      out[p] = { enabled: d[p + "_enabled"], keep: d[p + "_keep"], day_keep, day: Number(d[p + "_day"]), time: d[p + "_time"], every_minutes: d[p + "_every_minutes"], count: d[p + "_count"], concurrent: d[p + "_concurrent"], model: (d[p + "_model"] || "").trim(), panic: !!d[p + "_panic"], panic_max: d[p + "_panic_max"], session_keep: d[p + "_session_keep"], session_burn: !!d[p + "_session_burn"], session_burn_start: d[p + "_session_burn_start"], session_burn_end: d[p + "_session_burn_end"] };
     }
     const gen = ++seq;
     await act(async () => {

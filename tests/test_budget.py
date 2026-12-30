@@ -199,3 +199,68 @@ async def test_nowaste_budget_respects_day_keep_and_antigravity_rounding(tmp_pat
     await b2.sample()
     with pytest.raises(BudgetStop, match="No waste reserve"):
         await b2.sample()
+
+
+async def test_budget_session_reserve_sleep_window_and_early_reset(tmp_path, monkeypatch):
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+
+    t_2230 = dt.datetime(2026, 12, 26, 22, 30, tzinfo=ZoneInfo("UTC")).timestamp()
+    t_2315 = dt.datetime(2026, 12, 26, 23, 15, tzinfo=ZoneInfo("UTC")).timestamp()
+    now = [t_2230]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+
+    s = _Eng(tmp_path)
+    m = s.store.config.machines[0]
+    s.machine_rts[m.id].conn = object()
+    reset = int(t_2230 + 36000) * 1000
+    s.usage = SimpleNamespace(cfg=SimpleNamespace(enabled=True), task_limits=AsyncMock(side_effect=[
+        {"windows": [{"id": "five_hour", "kind": "session", "used": 80.0, "resets_at": None},
+                     {"id": "seven_day", "kind": "weekly", "used": 20.0, "resets_at": reset}]},
+        {"windows": [{"id": "five_hour", "kind": "session", "used": 80.0, "resets_at": None},
+                     {"id": "seven_day", "kind": "weekly", "used": 20.0, "resets_at": reset}]},
+        # Early reset credit clears resets_at to None and used to 0:
+        {"windows": [{"id": "five_hour", "kind": "session", "used": 0.0, "resets_at": None},
+                     {"id": "seven_day", "kind": "weekly", "used": 0.0, "resets_at": None}]},
+    ]))
+    sched = Scheduler(s)
+    nw = s.store.config.usage.no_waste
+    nw.timezone = "UTC"
+    nw.claude.enabled = True
+    nw.claude.keep = 10
+    nw.claude.session_keep = 25
+    nw.claude.session_burn = True
+    nw.claude.session_burn_start = "23:00"
+    nw.claude.session_burn_end = "07:00"
+    t = task(schedule="nowaste", target="new_session", machine_id=m.id, week_limit_pct=50)
+    with pytest.raises(BudgetStop, match="Session reserve"):
+        await Budget(sched, t, {}).sample()
+    # Inside sleep burn window (23:15): 20% session left is allowed, and subsequent early reset to 0%/None succeeds.
+    now[0] = t_2315
+    b = Budget(sched, t, {})
+    await b.sample()
+    await b.sample()
+    assert sched.st(t.id)["budgets"][b.key]["week"] == 0
+
+
+async def test_parallel_budget_workers_track_reset_independently(tmp_path, monkeypatch):
+    t0 = 1_800_000_000.0
+    now = [t0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    s = fixture(tmp_path)
+    r1 = (t0 + 60) * 1000
+    r2 = (t0 + 7 * 86400) * 1000
+    s.engine.usage.task_limits = AsyncMock(side_effect=[
+        {"windows": [{"id": "seven_day", "kind": "weekly", "used": 70.0, "resets_at": r1}]},
+        {"windows": [{"id": "seven_day", "kind": "weekly", "used": 70.0, "resets_at": r1}]},
+        {"windows": [{"id": "seven_day", "kind": "weekly", "used": 4.0, "resets_at": r2}]},
+        {"windows": [{"id": "seven_day", "kind": "weekly", "used": 4.0, "resets_at": r2}]},
+    ])
+    t = task(run_limit_pct=10)
+    b1, b2 = Budget(s, t, {}), Budget(s, t, {})
+    await b1.sample()
+    await b2.sample()
+    now[0] = t0 + 120
+    await b1.sample()
+    await b2.sample()
+    assert b1.used == 4.0 and b2.used == 4.0

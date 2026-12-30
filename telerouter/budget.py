@@ -4,7 +4,8 @@ import hashlib
 import statistics
 import time
 
-from .nowaste import AG_GROUPS, effective_keep, quota_group, quota_key, quota_windows, remaining_pct
+from .nowaste import (AG_GROUPS, effective_keep, effective_session_keep, quota_group, quota_key,
+                      quota_windows, remaining_pct)
 
 
 class BudgetStop(Exception):
@@ -82,9 +83,12 @@ class Budget:
         self.provider = "antigravity" if self.group in AG_GROUPS else self.group
         self.runtime = (engine.agents if task.target == "agent" else engine.machine_rts).get(obj.id)
         self.source = f"{obj.username}@{obj.host}:{obj.port}"
-        self.model = obj.model if task.target == "agent" else task.model or obj.new_session_model
+        nw_model = getattr(engine.store.config.usage.no_waste, self.group).model if task.schedule == "nowaste" else ""
+        self.model = obj.model if task.target == "agent" else (task.model or nw_model or obj.new_session_model)
         self.key = None
         self.used = self.extra = 0
+        self.last = None
+        self.reset = None
 
     async def read(self):
         usage = self.scheduler.engine.usage
@@ -103,34 +107,57 @@ class Budget:
                     raise ValueError
                 account = data.get("email", "").lower() or self.source
                 key = quota_key(self.group, account)
-                return key, used, reset
+                session_used = session["used"] if session else None
+                return key, used, reset, session_used
             except Exception:
                 if attempt:
                     raise BudgetStop("Weekly quota unavailable after two checks.") from None
                 await asyncio.sleep(2)
 
     async def sample(self, final=False):
-        key, value, reset = await self.read()
+        key, value, reset, session_used = await self.read()
         t, r = self.task, self.run
+        if self.scheduler.running_count(t.id) > 1:
+            r["parallel"] = True
         first = self.key is None
         if not first and key != self.key:
             raise BudgetStop("Subscription changed during the run.")
         self.key = key
         ledger = self.scheduler.st(t.id).setdefault("budgets", {}).setdefault(key, {})
         old_reset = ledger.get("reset", 0)
-        if old_reset and old_reset <= time.time() and reset != old_reset:
+        now = time.time()
+        early_reset = (
+            old_reset
+            and reset != old_reset
+            and (
+                old_reset <= now
+                or (reset == 0 and value == 0)
+                or (reset > old_reset + 3600 and value < ledger.get("last", value + 1))
+            )
+        )
+        if early_reset:
             ledger.update(week=0, last=value if first else 0)
+            if not first:
+                self.last = 0
         elif old_reset and not reset:
             raise BudgetStop("Weekly reset time unavailable.")
+        if not first and self.reset and reset != self.reset:
+            # Another parallel sibling may have already updated ledger["reset"] before we noticed the rollover.
+            self.last = 0
         ledger["reset"] = reset
+        self.reset = reset
         # A missing final sample or a restart leaves an open interval. Reconcile
         # it conservatively on the next start, without charging ordinary idle gaps.
         last = ledger.get("last", value)
         delta = round(max(0, value - last), 6)
         ledger["week"] = round(ledger.get("week", 0) + delta, 6)
         ledger["last"] = max(value, last)
-        if not first:
-            self.used = round(self.used + delta, 6)
+        if first:
+            self.last = value
+        else:
+            run_delta = round(max(0, value - self.last), 6)
+            self.used = round(self.used + run_delta, 6)
+            self.last = max(value, self.last)
         if first:
             self.history, self.previous = training(ledger, self.model, t.prompt)
         typical, confidence = baseline(self.history, self.previous)
@@ -153,13 +180,15 @@ class Budget:
         if t.schedule == "nowaste":
             nw = self.scheduler.engine.store.config.usage.no_waste
             rule = getattr(nw, self.group)
-            if rule.enabled and remaining_pct(value) <= effective_keep(rule, time.time(), nw.timezone):
+            if rule.enabled and remaining_pct(value) <= effective_keep(rule, now, nw.timezone):
                 reason = "No waste reserve reached"
+            elif rule.enabled and session_used is not None and remaining_pct(session_used) <= effective_session_keep(rule, now, nw.timezone):
+                reason = "Session reserve reached"
         if value >= 100:
             reason = "Subscription quota exhausted"
         if final and reason:
             r["budget_note"] = reason + " at the final check."
-        if final or (first and reason):
+        if (final or (first and reason)) and self.scheduler.running_count(t.id) <= 1:
             ledger.pop("last", None)
         self.scheduler._save()
         if reason and not final:
@@ -189,7 +218,7 @@ class Budget:
                     await self.sample(final=True)
             except BudgetStop as exc:
                 self.run["budget_note"] = str(exc) + " Final usage unconfirmed."
-        if self.task.id in self.scheduler.state and not self.extra and not self.run.get("budget_note"):
+        if self.task.id in self.scheduler.state and not self.extra and not self.run.get("budget_note") and not self.run.get("parallel"):
             self.history.append(self.used)
             del self.history[:-20]
             ledger = self.scheduler.st(self.task.id)["budgets"][self.key]

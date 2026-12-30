@@ -50,7 +50,8 @@ docker run --rm --network host -v $PWD:/src -w /src telerouter-dev python tools/
 - No waste uses config task order within each subscription. Keep Antigravity Gemini and 3P rules
   separate, require explicit models and read both windows from the matching raw quota group.
   The Usage display filter must never change which quota a task spends.
-  Optional per-day reserves (`day_keep`, weekdays `0..6`, values `keep..100`) act as daily floors above the weekly end goal (`keep`); keep scheduling, `next_resume` and `budget.py` on `remaining_pct()` and refresh the clock after `read_limits()` before checking the active weekday or freshness.
+  Optional per-day reserves (`day_keep`, weekdays `0..6`, values `keep..100`) act as daily floors above the weekly end goal (`keep`) and stay active through that weekday across resets; keep scheduling, `next_resume` and `budget.py` on `remaining_pct()` and refresh the clock after `read_limits()` before checking the active weekday or freshness.
+  Session reserve (`session_keep`) pauses starts unless inside the optional sleep burn window (`session_burn`, `session_burn_start..end`); panic mode (`panic`, `panic_max`, optional queue `model`) predicts needed parallel sessions from measured average run usage/duration, duplicates only persistent `new_session` tasks without per-run budgets, caps effort strictly to `medium`/`high` (rewriting Antigravity `-low`/`-xhigh` suffixes), and merges cold-start subscriptions before launching. Keep `Scheduler._live_sessions` and `_prune_locks` independent of bounded `runs` history and `task_slug(..., 25)` within the 40-char session limit.
 
 - Keep admin username changes under Account. Reuse setup validation and require the current password.
   Rotate the session and preserve TOTP and SSO settings.

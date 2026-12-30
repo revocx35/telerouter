@@ -7,7 +7,7 @@ import pytest
 
 from telerouter.cron import describe
 from telerouter.models import Machine, NoWasteRule, NoWasteSettings, ScheduledTask
-from telerouter.nowaste import NoWaste, effective_keep, next_resume, period_start
+from telerouter.nowaste import NoWaste, effective_keep, next_resume, panic_plan, period_start
 from telerouter.scheduler import Scheduler
 
 from .test_tasks import _Eng, _settle
@@ -47,9 +47,11 @@ def setup(tmp_path, *tasks, **rule):
     e.scheduler = Scheduler(e)
     e.store.config.usage.no_waste = NoWasteSettings(timezone=TZ, claude={"enabled": True, **rule})
     for name, kw in tasks:
-        e.store.config.tasks.append(ScheduledTask(name=name, prompt="p", schedule="nowaste", target="new_session",
-                                                  machine_id=m.id, **kw))
-    return e, NoWaste(e)
+        e.store.config.tasks.append(ScheduledTask(**{"name": name, "prompt": "p", "schedule": "nowaste",
+                                                     "target": "new_session", "machine_id": m.id, **kw}))
+    nw = NoWaste(e)
+    e.no_waste = nw
+    return e, nw
 
 
 async def tick(e, nw, when: float) -> list[str]:
@@ -244,9 +246,17 @@ def test_api(c):  # noqa: F811
     assert c.get(url).json()["rules"]["claude"]["enabled"] is False         # off until the owner turns it on
     assert c.put(url, json=body, headers=h).json()["rules"]["claude"]["keep"] == 30
     saved = c.put(url, json={"timezone": TZ, "claude": {"enabled": True, "keep": 10, "day": 4,
-                                                        "day_keep": {"4": 50, "5": 30, "6": 10}}}, headers=h)
+                                                        "day_keep": {"4": 50, "5": 30, "6": 10},
+                                                        "model": "claude-sonnet-5-5", "panic": True, "panic_max": 4}}, headers=h)
     assert saved.status_code == 200
     assert saved.json()["rules"]["claude"]["day_keep"] == {"4": 50, "5": 30, "6": 10}
+    assert saved.json()["rules"]["claude"]["model"] == "claude-sonnet-5-5"
+    assert saved.json()["rules"]["claude"]["panic"] is True and saved.json()["rules"]["claude"]["panic_max"] == 4
+    assert "machine_ids" in saved.json()
+    bad_ag = c.put(url, json={"timezone": TZ, "antigravity": {"model": "claude-sonnet"}}, headers=h)
+    assert bad_ag.status_code == 422
+    bad_3p = c.put(url, json={"timezone": TZ, "antigravity_3p": {"model": "gemini-pro"}}, headers=h)
+    assert bad_3p.status_code == 422
     bad = c.put(url, json={"timezone": TZ, "claude": {"enabled": True, "keep": 20, "day_keep": {"6": 10}}}, headers=h)
     assert bad.status_code == 422 and isinstance(bad.json()["detail"], str) and "Sunday" in bad.json()["detail"]
     assert c.put(url, json={"timezone": "Mars/Base"}, headers=h).status_code == 422
@@ -437,3 +447,244 @@ async def test_reached_backoff_caps_at_reset_and_done_beats_day_reached(tmp_path
     rule = NoWasteRule(enabled=True, day=4, keep=0, day_keep={4: 20, 5: 0})
     assert next_resume(sun_mid, at("2026-12-26T12:00"), 0.0, rule, TZ) is None
     assert next_resume(sun_mid, at("2026-12-25T12:00"), 20.0, rule, TZ) == (at("2026-12-26T00:00"), 0)
+
+
+async def test_daily_goal_continues_through_reset_and_unstarted_week(tmp_path):
+    # Saturday has daily goal 20%, Sunday 10%; a reset on Saturday shifts resets_at +7d (next Saturday)
+    # so period_start(next Sat, Fri) jumps to next Friday, yet Saturday and Sunday stay active for their daily goals.
+    sat_reset = at("2026-12-26T14:00")
+    next_sat_reset = sat_reset + 7 * 86400
+    e, nw = setup(tmp_path, ("a", {}), day=4, time="00:00", keep=10, day_keep={4: 50, 5: 20, 6: 10})
+    e.usage.resets, e.usage.used = next_sat_reset, 0.0                      # reset just happened -> 100% left
+    assert await tick(e, nw, sat_reset + 300) == ["a"]                      # Saturday keeps going toward 20%
+    e.usage.used = 80.0                                                     # Saturday 20% reached
+    assert await tick(e, nw, sat_reset + 4000) == []
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], sat_reset + 4000)
+    assert (st["state"], st["keep"], st["resume"], st["resume_keep"]) == ("day_reached", 20, at("2026-12-27T00:00"), 10)
+    assert await tick(e, nw, at("2026-12-27T00:05")) == ["a"]               # Sunday keeps going toward 10%
+    e.usage.used = 90.0                                                     # Sunday 10% reached -> Monday waits
+    assert await tick(e, nw, at("2026-12-28T01:00")) == []
+    st_mon = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], at("2026-12-28T01:00"))
+    assert st_mon["state"] == "waiting"
+
+    # Also when resets_at is None (fresh unused week after a reset) on a day with an explicit daily goal:
+    e2, nw2 = setup(tmp_path, ("a", {}), day=4, time="12:00", keep=10, day_keep={4: 50, 5: 20})
+    e2.usage.resets, e2.usage.used = None, 0.0
+    assert await tick(e2, nw2, at("2026-12-25T10:00")) == []                # Friday before 12:00 start time waits
+    assert await tick(e2, nw2, at("2026-12-26T14:00")) == ["a"]             # Saturday (day_keep 20%) runs even with resets=None
+
+
+def test_panic_plan_scales_parallelism_and_caps_effort_at_high():
+    rule = NoWasteRule(enabled=True, keep=10, every_minutes=60, count=1, concurrent=1, panic=True, panic_max=5)
+    # On pace (20h left, 12% surplus = 3 runs of 4%): no panic, empty effort.
+    assert panic_plan(12.0, 20 * 3600, 4.0, 30 * 60, rule, False) == (False, 1, 3, "")
+    # Behind interval pace (10h left, 40% surplus = 10 runs of 4%): drops interval wait, medium effort.
+    assert panic_plan(40.0, 10 * 3600, 4.0, 30 * 60, rule, False) == (True, 1, 10, "medium")
+    # User's example: 4% avg usage, 12% surplus, 45m left, 30m/run -> predicts 3 parallel sessions, high effort.
+    assert panic_plan(12.0, 45 * 60, 4.0, 30 * 60, rule, False) == (True, 3, 3, "high")
+    # Ramps up as reset approaches (40% surplus, 4% / 30m): 4h -> 2, 2h -> 4, 1h -> 5 (panic_max), never > high.
+    s4 = panic_plan(40.0, 4 * 3600, 4.0, 30 * 60, rule, False)
+    s2 = panic_plan(40.0, 2 * 3600, 4.0, 30 * 60, rule, False)
+    s1 = panic_plan(40.0, 1 * 3600, 4.0, 30 * 60, rule, False)
+    assert (s4[1], s2[1], s1[1]) == (2, 4, 5)
+    assert {s4[3], s2[3], s1[3]} == {"high"}
+    # Panic disabled: never panics.
+    off = rule.model_copy(update={"panic": False})
+    assert panic_plan(40.0, 30 * 60, 4.0, 30 * 60, off, False) == (False, 1, 0, "")
+
+
+async def test_panic_runs_persistent_task_in_parallel_with_prediction_and_effort(tmp_path):
+    import asyncio
+    from telerouter.nowaste import quota_key
+
+    mon_reset = at("2026-12-28T09:00")
+    sat_late = at("2026-12-26T23:15")                                       # 45 min before Saturday midnight
+    e, nw = setup(tmp_path, ("video", {"repeat": "always", "keep_sessions": 2}),
+                  day=4, keep=10, day_keep={4: 50, 5: 20, 6: 10},
+                  concurrent=1, panic=True, panic_max=5, model="claude-sonnet-5-5")
+    t = e.store.config.tasks[0]
+    mrt = e.machine_rts[e.store.config.machines[0].id]
+    # Seed measured 4% average usage and 30m duration history for this task.
+    qkey = quota_key("claude", "a@b")
+    st_t = e.scheduler.st(t.id)
+    st_t["nw_usage"] = {qkey: {"model": "claude-sonnet-5-5", "samples": [4.0, 4.0, 4.0]}}
+    st_t["runs"] = [{"id": "old1", "trigger": "nowaste", "status": "ok", "model": "claude-sonnet-5-5",
+                     "started": sat_late - 7200, "ended": sat_late - 5400}]  # 30 min
+
+    release = asyncio.Event()
+    started_sessions = []
+
+    async def slow_ask(session, text, label, on_wait=None, header="", timeout=None, effort=""):
+        started_sessions.append((session, effort, header))
+        await release.wait()
+        return "ok"
+
+    mrt.ask = slow_ask
+    e.usage.resets, e.usage.used, e.usage.now = mon_reset, 68.0, sat_late   # 32% left vs 20% goal -> 12% surplus
+    await nw.tick(sat_late)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    # Predicted 3 parallel sessions of "video", all at high effort, with distinct session names & queue default model.
+    assert e.scheduler.running_count(t.id) == 3
+    assert len(started_sessions) == 3
+    assert len({s for s, _, _ in started_sessions}) == 3
+    assert all(eff == "high" for _, eff, _ in started_sessions)
+    assert all(mrt.models[s] == "claude-sonnet-5-5" for s, _, _ in started_sessions)
+    assert sum("in parallel" in h for _, _, h in started_sessions) == 3     # all 3 parallel siblings carry hint
+    assert mrt.killed == []                                                 # _prune did NOT kill active sessions despite keep_sessions=2
+
+    # Next tick while 3 are running: free == 0, does not spawn a 4th.
+    await nw.tick(sat_late + 30)
+    assert e.scheduler.running_count(t.id) == 3
+
+    # Finish all 3 runs and verify automatic batch usage measurement records a new distinguishable sample (6.0%)
+    # and post-run pruning trims finished sessions back to keep_sessions=2.
+    release.set()
+    await _settle(e.scheduler)
+    assert e.scheduler.running_count(t.id) == 0
+    assert len(e.scheduler.st(t.id)["sessions"]) == 2
+    assert len(mrt.killed) == 1
+    e.usage.used = 86.0                                                     # +18% across 3 runs -> 6.0% each
+    end_ts = max(r["ended"] for r in e.scheduler.st(t.id)["runs"] if r.get("ended"))
+    e.usage.now = end_ts + 120
+    await nw.tick(end_ts + 120)
+    assert len(st_t["nw_usage"][qkey]["samples"]) == 4 and st_t["nw_usage"][qkey]["samples"][-1] == 6.0
+
+
+async def test_panic_never_duplicates_once_week_or_task_session(tmp_path):
+    import asyncio
+
+    mon_reset = at("2026-12-28T09:00")
+    sat_late = at("2026-12-26T23:30")                                       # 30 min left, 40% surplus -> wants 5 slots
+    e, nw = setup(tmp_path,
+                  ("once_t", {"repeat": "once"}),
+                  ("week_t", {"repeat": "week"}),
+                  ("kept_t", {"repeat": "always", "target": "task_session"}),
+                  day=4, keep=10, day_keep={5: 20}, concurrent=1, panic=True, panic_max=5)
+    mrt = e.machine_rts[e.store.config.machines[0].id]
+    release = asyncio.Event()
+
+    async def hold(session, text, label, on_wait=None, header="", timeout=None, effort=""):
+        await release.wait()
+        return "ok"
+
+    mrt.ask = hold
+    e.usage.resets, e.usage.used, e.usage.now = mon_reset, 40.0, sat_late   # 60% left vs 20% goal -> panic 5 slots
+    await nw.tick(sat_late)
+    await asyncio.sleep(0)
+    # Only 1 run each of once_t, week_t, kept_t (3 total, NOT 5) because none may run parallel copies of itself.
+    assert [e.scheduler.running_count(t.id) for t in e.store.config.tasks] == [1, 1, 1]
+    release.set()
+    await _settle(e.scheduler)
+
+
+async def test_session_reserve_and_sleep_burn_window(tmp_path):
+    mon_reset = at("2026-12-28T09:00")
+    e, nw = setup(tmp_path, ("a", {}), day=4, keep=10, session_keep=25,
+                  session_burn=True, session_burn_start="23:00", session_burn_end="07:00", panic=False)
+    e.usage.resets, e.usage.used, e.usage.session = mon_reset, 40.0, 80.0   # 20% session left (< 25% reserve)
+    t_2255 = at("2026-12-26T22:55")
+    t_2300 = at("2026-12-26T23:00")
+    assert await tick(e, nw, t_2255) == []
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], t_2255)
+    assert st["state"] == "session" and st["session_keep"] == 25 and st["session_resume"] == t_2300
+    assert next(iter(nw.again.values())) == t_2300
+    # At 23:05 (inside sleep burn window): session_keep drops to 0% -> runs!
+    assert await tick(e, nw, at("2026-12-26T23:05")) == ["a"]
+    st_burn = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], at("2026-12-26T23:05"))
+    assert st_burn["session_burning"] is True and st_burn["session_keep"] == 0
+    # At 00:10 with 5% session left: still allowed inside sleep window.
+    e.usage.session = 95.0
+    assert await tick(e, nw, at("2026-12-27T00:10")) == ["a"]
+    # At 01:15 with 0% session left: exhausted, stops even in sleep window.
+    e.usage.session = 100.0
+    assert await tick(e, nw, at("2026-12-27T01:15")) == []
+    # At 07:05 (after sleep window ends) with 20% session left: blocked again by 25% reserve.
+    e.usage.session = 80.0
+    assert await tick(e, nw, at("2026-12-27T07:05")) == []
+
+
+async def test_review_regressions_effort_merge_pruning_and_bounds(tmp_path):
+    import asyncio
+    from telerouter.agents.machine import NEW_NAME_RE
+    from telerouter.scheduler import _panic_model_for
+
+    # 1. Antigravity -xhigh / -low models rewrite to medium/high during panic (never xhigh).
+    assert _panic_model_for("antigravity", "gemini-4-neon-xhigh", "high") == "gemini-4-neon-high"
+    assert _panic_model_for("antigravity", "gemini-4-neon-low", "medium") == "gemini-4-neon-medium"
+    assert _panic_model_for("claude", "claude-opus-5-5", "high") == "claude-opus-5-5"
+
+    # 2. Legacy enabled rules default panic=False on upgrade.
+    assert NoWasteRule.model_validate({"enabled": True, "keep": 20, "concurrent": 1}).panic is False
+
+    # 3. Weekly panic bounded by today's reserve (51% left, 50% daily floor, 10% weekly -> max 1 session, not 4).
+    mon_reset = at("2026-12-27T01:30")
+    sat_late = at("2026-12-26T23:30")
+    e, nw = setup(tmp_path, ("p", {}), day=4, keep=10, day_keep={5: 50}, panic=True, panic_max=5)
+    e.usage.resets, e.usage.used, e.usage.now = mon_reset, 49.0, sat_late
+    await e.usage.read_limits(True)
+    st = nw.look("claude", nw.accounts("claude")[("claude", "a@b")], sat_late)
+    assert st["panic"]["slots"] <= 1
+
+    # 4. panic_plan honors panic_max and never inflates above runs_needed or panic_max.
+    r10 = NoWasteRule(enabled=True, keep=10, count=1, concurrent=10, panic=True, panic_max=5)
+    assert panic_plan(10.0, 1800, 5.0, 900, r10, False, normal_slots=1)[1] == 2
+    r2 = NoWasteRule(enabled=True, keep=10, count=1, concurrent=4, panic=True, panic_max=2)
+    assert panic_plan(40.0, 1800, 5.0, 900, r2, False, normal_slots=1)[1] == 2
+    # 5 min before reset with 30m avg run: refuses to burst into new week.
+    assert panic_plan(40.0, 300, 4.0, 1800, r10, False, is_reset_deadline=True)[0] is False
+
+    # 5. Weekly task runs at most ONCE when resets_at is None.
+    e_wk, nw_wk = setup(tmp_path, ("wk", {"repeat": "week"}), day=4, keep=10, day_keep={5: 20}, panic=True)
+    e_wk.usage.resets, e_wk.usage.used = None, 0.0
+    assert await tick(e_wk, nw_wk, at("2026-12-26T23:30")) == ["wk"]
+    assert await tick(e_wk, nw_wk, at("2026-12-26T23:30:30")) == []
+
+    # 6. Cold-start two machines sharing one subscription merge BEFORE launching (panic_max=3 -> 3 total, not 6).
+    e2, nw2 = setup(tmp_path, ("t1", {}), day=4, keep=10, day_keep={5: 20}, panic=True, panic_max=3)
+    m2 = Machine(name="two", host="h2", username="u")
+    e2.store.config.machines.append(m2)
+    e2.machine_rts[m2.id] = type(next(iter(e2.machine_rts.values())))(m2)
+    e2.store.config.tasks.append(ScheduledTask(name="t2", prompt="p", schedule="nowaste", target="new_session", machine_id=m2.id))
+    rel = asyncio.Event()
+    for mrt in e2.machine_rts.values():
+        async def hold(session, text, label, on_wait=None, header="", timeout=None, effort="", _rel=rel):
+            await _rel.wait()
+            return "ok"
+        mrt.ask = hold
+    async def dual_read(refresh):
+        for src in ("u@h:22", "u@h2:22"):
+            e2.usage.limits[(src, "claude")] = {"email": "shared@x", "error": "", "windows": [
+                {"id": "five_hour", "kind": "session", "used": 0.0, "resets_at": None},
+                {"id": "seven_day", "kind": "weekly", "used": 40.0, "resets_at": at("2026-12-28T09:00") * 1000}]}
+            e2.usage.read_at[(src, "claude")] = at("2026-12-26T23:30")
+    e2.usage.read_limits = dual_read
+    await nw2.tick(at("2026-12-26T23:30"))
+    await asyncio.sleep(0)
+    assert sum(e2.scheduler.running_count(t.id) for t in e2.store.config.tasks) == 3
+    rel.set()
+    await _settle(e2.scheduler)
+
+    # 7. Long task name parallel sessions <= 40 chars (NEW_NAME_RE) and concurrent _prune never raises ValueError.
+    e3, nw3 = setup(tmp_path, ("Find untested code and write thorough tests", {"keep_sessions": 1}),
+                    day=4, keep=10, day_keep={5: 20}, panic=True, panic_max=3)
+    t3 = e3.store.config.tasks[0]
+    mrt3 = e3.machine_rts[e3.store.config.machines[0].id]
+    e3.scheduler.st(t3.id)["sessions"] = ["old1", "old2", "old3"]
+    mrt3.sessions.extend(["old1", "old2", "old3"])
+    orig_kill = mrt3.kill_session
+    async def slow_kill(name):
+        await asyncio.sleep(0.01)
+        await orig_kill(name)
+    mrt3.kill_session = slow_kill
+    e3.usage.resets, e3.usage.used, e3.usage.now = at("2026-12-28T09:00"), 40.0, at("2026-12-26T23:30")
+    await nw3.tick(at("2026-12-26T23:30"))
+    await _settle(e3.scheduler)
+    runs3 = e3.scheduler.st(t3.id)["runs"]
+    assert len(runs3) == 3 and all(r["status"] == "ok" for r in runs3)
+    assert all(NEW_NAME_RE.fullmatch(r["session"]) for r in runs3)
+
+    # 8. next_resume finds intraday start (Friday 12:00) instead of skipping to Saturday.
+    fri_noon = at("2027-01-01T12:00")
+    r_noon = NoWasteRule(enabled=True, day=4, time="12:00", keep=10, day_keep={5: 20})
+    assert next_resume(at("2027-01-03T09:00"), at("2026-12-26T15:00"), 20.0, r_noon, TZ) == (fri_noon, 10)

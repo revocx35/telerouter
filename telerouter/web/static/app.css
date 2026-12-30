@@ -476,6 +476,9 @@ th[aria-sort="descending"] .u-sort::after { content: " ↓"; }
 .u-waste-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .u-tz { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .u-tz input { width: 170px; padding: 6px 8px; font-size: 13px; }
+.u-model-row, .u-session-row, .u-panic-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.u-panic-toggle { display: flex; align-items: center; min-height: 36px; margin: 12px 0; }
+.u-session-row .hint, .u-panic-row .hint { margin: 4px 0 0; font-size: 12px; }
 .u-day-keep { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .u-day-label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
 .u-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }

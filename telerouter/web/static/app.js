@@ -1416,7 +1416,7 @@ function modelPicker(name, value, allowDefault = true) {
 const TASK_REPEAT = [["always", "Persistent · each turn"], ["continuous", "Persistent · continuous"], ["week", "Persistent · weekly"], ["once", "One-time"]];
 
 // the task cards and their form; noWaste: only the Usage page's no waste tasks, which have no clock and run in sessions
-function taskBoard(noWaste) {
+function taskBoard(noWaste, getWasteRules) {
   const list = el("div");
   let data, other = 0;
   const agentName = () => (data.agents.find(a => a.id === data.default_agent_id) || data.agents[0] || { name: "the agent" }).name;
@@ -1454,7 +1454,7 @@ function taskBoard(noWaste) {
         await load();
       }
     }, icon);
-    const state = t.running ? "Running" : !t.enabled ? "Off" : t.runs[0]?.status;
+    const state = t.running ? (t.running_count > 1 ? `Running ×${t.running_count}` : "Running") : !t.enabled ? "Off" : t.runs[0]?.status;
     return el("div", { class: "u-entry" }, el("span", { class: "muted" }, index + 1),
       el("details", {}, el("summary", {}, el("strong", {}, t.name),
         el("span", { class: "hint" }, TASK_REPEAT.find(([k]) => k === t.repeat)[1], state ? " · " + state : "")), taskCard(t)),
@@ -1467,7 +1467,7 @@ function taskBoard(noWaste) {
         el("span", { class: "chip" }, t.where), t.target === "task_session" && t.context_limit_k ? el("span", { class: "chip" }, `context limit ${t.context_limit_k}k`) : "",
         t.target !== "agent" && t.model ? el("span", { class: "chip" }, `model ${t.model}`) : "",
         t.enabled ? "" : el("span", { class: "chip warn" }, "off"), el("span", { class: "spacer" }),
-        t.running ? el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/stop`), "Stop requested"); load(); } }, "Stop run")
+        t.running ? el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/stop`), "Stop requested"); load(); } }, t.running_count > 1 ? `Stop all (${t.running_count})` : "Stop run")
           : el("button", { onclick: async () => { await act(() => api("POST", `/api/tasks/${t.id}/run`), "Started"); load(); } }, "Run now"),
         ...(t.native_context && !t.running ? ["compact", "clear"].map(mode => el("button", { onclick: async () => {
           if (mode === "clear" && !confirm("Start this task fresh without keeping a summary?")) return;
@@ -1477,7 +1477,7 @@ function taskBoard(noWaste) {
         el("button", { onclick: () => taskForm(t) }, "Edit"),
         el("button", { onclick: async () => { await act(() => api("PUT", `/api/tasks/${t.id}`, { enabled: !t.enabled }), t.enabled ? "Turned off" : "Turned on"); load(); } }, t.enabled ? "Turn off" : "Turn on"),
         el("button", { class: "danger", onclick: async () => { if (confirm(`Remove the task ${t.name}? Its sessions stay available.`)) { await act(() => api("DELETE", `/api/tasks/${t.id}`), "Removed"); load(); } } }, "Remove")),
-      el("p", { class: "hint" }, t.running ? "Running now. " : "", t.next ? `Next run: ${t.next_local}${t.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " (" + t.timezone + ")" : ""}` : noWaste ? "" : "No next run.",
+      el("p", { class: "hint" }, t.running ? (t.running_count > 1 ? `Running now (${t.running_count} sessions). ` : "Running now. ") : "", t.next ? `Next run: ${t.next_local}${t.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " (" + t.timezone + ")" : ""}` : noWaste ? "" : "No next run.",
         t.sessions.length && t.target !== "agent" ? `${noWaste ? "Sessions" : " · sessions"}: ${t.sessions.join(", ")}` : ""),
       el("p", { class: "muted" }, t.prompt.length > 240 ? t.prompt.slice(0, 240) + "…" : t.prompt),
       t.run_limit_pct || t.week_limit_pct ? el("p", { class: "hint" },
@@ -1486,9 +1486,9 @@ function taskBoard(noWaste) {
       t.runs.length ? el("table", {}, el("tr", {}, ["Started", "Result", "Took", "Answer"].map(x => el("th", {}, x))),
         t.runs.map(r => el("tr", {},
           el("td", {}, when(r.started), r.trigger === "manual" ? el("span", { class: "muted" }, " (by hand)") : ""),
-          el("td", {}, el("span", { class: "chip " + (r.status === "ok" ? "ok" : r.status === "running" ? "warn" : "bad") }, r.status),
+          el("td", {}, el("span", { class: "chip " + (r.status === "ok" ? "ok" : r.status === "running" || r.status === "stopped" ? "warn" : "bad") }, r.status),
             r.session ? el("div", { class: "muted mono" }, r.session) : "",
-            r.model ? el("div", { class: "muted" }, r.model) : "",
+            r.model || r.effort || r.parallel ? el("div", { class: "muted" }, [r.model, r.effort ? `${r.effort} effort` : "", r.parallel ? "parallel" : ""].filter(Boolean).join(" · ")) : "",
             r.run_used !== undefined ? el("div", { class: "muted" },
               `${r.run_used}% run · ${r.week_used}% week`, r.week_reset ? " · resets " + when(r.week_reset) : "",
               r.budget_confidence !== undefined ? ` · confidence ${r.budget_confidence}%` : "",
@@ -1509,8 +1509,9 @@ function taskBoard(noWaste) {
     const ag = provider?.startsWith("antigravity");
     const matches = model => (provider === "antigravity_3p" ? /^(claude|gpt)/i : /^gemini/i).test(model.trim().split("/").pop());
     const isNew = !t;
+    const queueModel = noWaste && provider ? (getWasteRules?.()?.[provider]?.model || "") : "";
     t = t || { name: "", prompt: "", enabled: true, target: "agent", agent_id: "", machine_id: (machines[0] || {}).id || "", folder: "~",
-      session_name: "", keep_sessions: 3, context_limit_k: 300, model: "", schedule: "daily", times: ["09:00"], days: [], every_minutes: 60, at: "", cron: "",
+      session_name: "", keep_sessions: 3, context_limit_k: 300, model: ag ? queueModel : "", schedule: "daily", times: ["09:00"], days: [], every_minutes: 60, at: "", cron: "",
       timezone: data.timezone, timeout_minutes: 60, calls: "agent", messages: "agent", repeat,
       ...(noWaste ? { target: "new_session", schedule: "nowaste", calls: "task", messages: "task" } : {}) };
     const box = (...kids) => el("div", {}, ...kids);
@@ -1554,8 +1555,8 @@ function taskBoard(noWaste) {
       const m = data.machines.find(x => x.id === $("[name=machine_id]", sessBox).value);
       const hermes = m && m.agent_kind === "hermes";
       const agy = m && m.agent_kind === "antigravity";
-      picker.input.placeholder = ag ? (provider === "antigravity_3p" ? "Claude or GPT model" : "Gemini model") : m?.agent_kind === "codex" ? "Codex default" : hermes ? "Hermes' default" : agy ? `machine default (${(m && m.new_session_model) || "Antigravity default"})` : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
-      modelHint.textContent = ag ? "Select a model for this quota. A model ID is required." : m?.agent_kind === "codex" ? "Enter a Codex model or leave blank." : hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
+      picker.input.placeholder = ag ? (provider === "antigravity_3p" ? "Claude or GPT model" : "Gemini model") : queueModel ? `queue default (${queueModel})` : m?.agent_kind === "codex" ? "Codex default" : hermes ? "Hermes' default" : agy ? `machine default (${(m && m.new_session_model) || "Antigravity default"})` : `machine default (${(m && m.new_session_model) || "Claude Code's default"})`;
+      modelHint.textContent = ag ? "Select a model for this quota. A model ID is required." : queueModel ? `Empty inherits this queue's default model (${queueModel}).` : m?.agent_kind === "codex" ? "Enter a Codex model or leave blank." : hermes ? "Hermes' models of the providers it has used, as provider:model. Empty = Hermes' default. A kept session switches with /model … --session."
         : agy ? "Click to see available Antigravity models, or type a model id. Empty = the machine's default."
         : "Click to see all models, or type part of a name (e.g. \"opus 5\"). Empty = the machine's model for new sessions. A kept session restarts on the new model and resumes its conversation.";
       if (m) loadModels(m);

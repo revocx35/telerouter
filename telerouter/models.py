@@ -1246,13 +1246,32 @@ class NoWasteRule(BaseModel):
     every_minutes: int = Field(default=60, ge=15, le=24 * 60)
     count: int = Field(default=1, ge=1, le=5)                  # tasks started per round
     concurrent: int = Field(default=1, ge=1, le=10)            # tasks running at the same time, continuous ones included
+    model: str = ""                                            # optional default model for tasks in this queue
+    panic: bool = True                                         # ramp parallelism & duplicate persistent new_session tasks when behind goal
+    panic_max: int = Field(default=5, ge=1, le=10)             # ceiling on parallel sessions during panic mode
+    session_keep: int = Field(default=10, ge=0, le=95)         # % of the 5-hour session to leave outside sleep burn hours
+    session_burn: bool = False                                 # allow burning session down to 0% during sleep window
+    session_burn_start: str = "23:00"                          # HH:MM (24 h) in NoWasteSettings.timezone
+    session_burn_end: str = "07:00"                            # HH:MM (24 h) in NoWasteSettings.timezone
+
+    @field_validator("model")
+    @classmethod
+    def _model(cls, v: str) -> str:
+        v = v.strip()
+        if not MODEL_RE.match(v) or v.startswith("-"):
+            raise ValueError("invalid model name")
+        return v
 
     @model_validator(mode="before")
     @classmethod
     def _old_count(cls, data):
-        # before 0.49 `count` was also the most at once: keep that for rules saved without `concurrent`
-        if isinstance(data, dict) and "count" in data and "concurrent" not in data:
-            data = {**data, "concurrent": data["count"]}
+        if isinstance(data, dict):
+            # before 0.49 `count` was also the most at once: keep that for rules saved without `concurrent`
+            if "count" in data and "concurrent" not in data:
+                data = {**data, "concurrent": data["count"]}
+            # before 0.56 rules had no `panic`: don't silently turn on unattended parallel runs for already-enabled rules
+            if data.get("enabled") and "panic" not in data and ("keep" in data or "day" in data):
+                data = {**data, "panic": False}
         return data
 
     @field_validator("day_keep", mode="before")
@@ -1297,7 +1316,7 @@ class NoWasteRule(BaseModel):
                 raise ValueError(f"{days[d]} keep ({pct}%) cannot be lower than the end goal ({self.keep}%)")
         return self
 
-    @field_validator("time")
+    @field_validator("time", "session_burn_start", "session_burn_end")
     @classmethod
     def _time(cls, v: str) -> str:
         if not HHMM_RE.match(v.strip()):
@@ -1316,6 +1335,18 @@ class NoWasteSettings(BaseModel):
     @classmethod
     def _tz(cls, v: str) -> str:
         return _check_tz(v)
+
+    @model_validator(mode="after")
+    def _ag_models(self):
+        if self.antigravity.model:
+            name = self.antigravity.model.lower().rsplit("/", 1)[-1]
+            if not name.startswith("gemini"):
+                raise ValueError("Antigravity default model must be a Gemini model")
+        if self.antigravity_3p.model:
+            name = self.antigravity_3p.model.lower().rsplit("/", 1)[-1]
+            if not name.startswith(("claude", "gpt")):
+                raise ValueError("Antigravity 3P default model must be a Claude or GPT model")
+        return self
 
 
 class UsageSettings(UsagePrices):

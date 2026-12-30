@@ -70,12 +70,52 @@ def reminder_answer(reply: str) -> tuple[str, str]:
     return "keep", ""
 
 
+_AG_EFFORT_RE = re.compile(r"-(low|medium|high|xhigh)$", re.I)
+_UNSET = object()
+
+
+def _panic_model_for(kind: str, model: str, effort: str) -> str:
+    """For Antigravity models carrying an explicit effort suffix (e.g. -xhigh or -low), rewrite it to the
+    requested panic effort (`medium` or `high`) so the effort ceiling is strictly enforced."""
+    if kind == "antigravity" and effort in ("medium", "high") and model and _AG_EFFORT_RE.search(model):
+        return _AG_EFFORT_RE.sub(f"-{effort}", model)
+    return model
+
+
 class Scheduler:
     def __init__(self, engine: "Engine"):
         self.engine = engine
         self.path = engine.store.dir / "tasks.json"
         self.state: dict[str, dict] = self._load()
         self.running: dict[str, asyncio.Task] = {}
+        self.active_runs: dict[str, set[asyncio.Task]] = {}
+        self._claimed_sessions: set[str] = set()
+        self._live_sessions: dict[str, set[str]] = {}
+        self._live_runs: dict[str, set[str]] = {}
+        self._prune_locks: dict[str, asyncio.Lock] = {}
+
+    def running_count(self, tid: str) -> int:
+        active = self.active_runs.get(tid)
+        if active:
+            return len(active)
+        return 1 if tid in self.running else 0
+
+    def active_sessions(self, tid: str) -> set[str]:
+        return set(self._live_sessions.get(tid, ())) | {
+            r["session"] for r in self.st(tid)["runs"]
+            if r.get("status") == "running" and r.get("session")}
+
+    def _drop_running(self, tid: str, task: asyncio.Task | None) -> None:
+        runs = self.active_runs.get(tid)
+        if runs is not None:
+            if task is not None:
+                runs.discard(task)
+            if runs:
+                self.running[tid] = next(iter(runs))
+                return
+            self.active_runs.pop(tid, None)
+        if task is None or self.running.get(tid) is task:
+            self.running.pop(tid, None)
 
     # -- state ------------------------------------------------------------------------------------------
     def _load(self) -> dict:
@@ -165,18 +205,46 @@ class Scheduler:
             self.run_now(t, "schedule")
         self._save()
 
+    def task_model(self, t: ScheduledTask) -> str:
+        """Effective model for a session task: task model, else No Waste queue default model."""
+        if t.model:
+            return t.model
+        if t.schedule == "nowaste":
+            from .nowaste import quota_group
+            m = self.engine.store.machine(t.machine_id)
+            group = quota_group(m.agent_kind, t.model) if m else None
+            if group:
+                return getattr(self.engine.store.config.usage.no_waste, group).model
+        return ""
+
     # -- running ----------------------------------------------------------------------------------------
-    def run_now(self, t: ScheduledTask, trigger: str = "manual") -> dict:
-        if t.id in self.running:
+    def run_now(self, t: ScheduledTask, trigger: str = "manual", *, allow_parallel: bool = False,
+                effort: str = "", nw_reset=_UNSET) -> dict:
+        existing = self.running_count(t.id)
+        if existing > 0 and (not allow_parallel or t.target != "new_session"):
             raise AgentError("it is running right now")
         run = {"id": secrets.token_hex(3), "trigger": trigger, "status": "running", "started": time.time(),
                "ended": None, "where": self.where(t), "reply": "", "error": ""}
+        if nw_reset is not _UNSET:
+            run["nw_reset"] = nw_reset
+        if existing > 0:
+            run["parallel"] = True
+            # Mark already-running siblings as parallel too so adaptive budget history is never contaminated.
+            for r in self.st(t.id)["runs"]:
+                if r.get("status") == "running":
+                    r["parallel"] = True
+        if effort in ("medium", "high"):
+            run["effort"] = effort
         if t.target != "agent":
-            run["model"] = t.model
+            m = self.engine.store.machine(t.machine_id)
+            base_model = self.task_model(t)
+            run["model"] = _panic_model_for(m.agent_kind if m else "", base_model, run.get("effort", ""))
+        self._live_runs.setdefault(t.id, set()).add(run["id"])
         self._record(t, run)
         task = asyncio.create_task(self._run(t, run))
+        self.active_runs.setdefault(t.id, set()).add(task)
         self.running[t.id] = task
-        task.add_done_callback(lambda _: self.running.pop(t.id, None))
+        task.add_done_callback(lambda done, tid=t.id: self._drop_running(tid, done))
         self._screens(t.id)
         return run
 
@@ -192,7 +260,15 @@ class Scheduler:
         s = self.st(t.id)
         run.setdefault("id", secrets.token_hex(3))
         s["runs"].append(run)
-        del s["runs"][:-RUNS_KEPT]
+        if len(s["runs"]) > RUNS_KEPT:
+            # Never trim still-running entries out of history.
+            active_ids = self._live_runs.get(t.id, set())
+            kept_active = [r for r in s["runs"] if r.get("status") == "running" or r.get("id") in active_ids]
+            finished = [r for r in s["runs"] if r not in kept_active]
+            budget = max(0, RUNS_KEPT - len(kept_active))
+            kept_finished = finished[-budget:] if budget else []
+            keep_ids = {id(r) for r in kept_active} | {id(r) for r in kept_finished}
+            s["runs"] = [r for r in s["runs"] if id(r) in keep_ids]
         self._save()
 
     async def _run(self, t: ScheduledTask, run: dict) -> None:
@@ -210,7 +286,7 @@ class Scheduler:
             else:
                 run.update(status="budget", error=str(exc))
         except asyncio.CancelledError:
-            run.update(status="error", error="stopped")
+            run.update(status="stopped", error="stopped")
             raise
         except (AgentError, OSError, asyncio.TimeoutError) as e:
             run.update(status="error", error=_why(e)[:500])
@@ -220,8 +296,22 @@ class Scheduler:
             log.exception("task %s: failed", t.name)
         finally:
             run["ended"] = time.time()
+            self._live_runs.get(t.id, set()).discard(run.get("id", ""))
+            sess = run.get("session")
+            if sess and t.target == "new_session":
+                self._live_sessions.get(t.id, set()).discard(sess)
             self._save()
-            self.running.pop(t.id, None)
+            self._drop_running(t.id, asyncio.current_task())
+            if t.target == "new_session" and len(self.st(t.id)["sessions"]) > t.keep_sessions:
+                mrt = self.engine.machine_rts.get(t.machine_id)
+                if mrt and mrt.state == "ready":
+                    try:
+                        await self._prune(t, mrt)
+                    except Exception:
+                        log.debug("post-run prune skipped for %s", t.name)
+            nw = getattr(self.engine, "no_waste", None)
+            if nw and run.get("trigger") == "nowaste" and hasattr(nw, "on_run_done"):
+                nw.on_run_done(t, run)
             self._screens(t.id)
         if t.messages == "always" and run.get("status") in ("ok", "error", "budget"):
             await self._send_result(t, run)
@@ -267,6 +357,9 @@ class Scheduler:
         if t.schedule == "nowaste" and t.repeat == "continuous":
             text += (". It is started again after you finish: do one complete round of it, not several, and don't "
                      "redo what an earlier round already did")
+        if run.get("parallel"):
+            text += (". Other sessions of this task are running in parallel: pick an independent item and avoid "
+                     "editing the same files")
         rules = _rules(t)
         return text + (". " + ". ".join(rules) if rules else "")
 
@@ -289,39 +382,63 @@ class Scheduler:
         if mrt.state != "ready":
             raise AgentError(f"{mrt.machine.name} is not reachable ({mrt.state}{': ' + mrt.error if mrt.error else ''})")
         s = self.st(t.id)
+        eff_effort = run.get("effort", "")
+        base_model = run.get("model") if run.get("model") is not None else self.task_model(t)
+        eff_model = _panic_model_for(mrt.machine.agent_kind, base_model, eff_effort)
+        effort_kw = {"effort": eff_effort} if eff_effort else {}
         if t.target == "new_session":
             stamp = dt.datetime.fromtimestamp(run["started"], ZoneInfo(t.timezone)).strftime("%m%d-%H%M")
-            name = f"{task_slug(t.name, 28)}-{stamp}"
-            if await mrt.has_session(name):
-                name += "-" + secrets.token_hex(2)
-            await mrt.new_session(name, t.folder, by_admin=True, model=t.model)
+            base = f"{task_slug(t.name, 25)}-{stamp}"
+            name = f"{base}-{run['id'][:4]}" if run.get("parallel") or base in self._claimed_sessions else base
+            claimed = False
+            try:
+                while True:
+                    while name in self._claimed_sessions:
+                        name = f"{base}-{secrets.token_hex(2)}"
+                    self._claimed_sessions.add(name)
+                    claimed = True
+                    if not await mrt.has_session(name):
+                        break
+                    self._claimed_sessions.discard(name)
+                    claimed = False
+                    name = f"{base}-{secrets.token_hex(2)}"
+                await mrt.new_session(name, t.folder, by_admin=True, model=eff_model, **effort_kw)
+            finally:
+                if claimed:
+                    self._claimed_sessions.discard(name)
+            run["session"] = name
+            self._live_sessions.setdefault(t.id, set()).add(name)
             s["sessions"].append(name)
             self._save()
             await self._prune(t, mrt)
         else:
             name = t.tmux_name
+            base_task_model = self.task_model(t)
             if name in s["sessions"] and getattr(mrt.machine, "native", False) and hasattr(mrt, "adopt_task"):
-                await mrt.adopt_task(name, t.model)
+                await mrt.adopt_task(name, base_task_model)
             if (name not in getattr(mrt, "managed", {}) and name in s["sessions"] and mrt.machine.agent_kind == "claude" and await mrt.has_session(name)
                     and not await mrt.claude_transcript(name)):
                 # our session, but claude in it has exited (left at its shell): start it again
                 log.info("task %s: no Claude Code is running in %s - starting it again", t.name, name)
                 await mrt.kill_session(name)
             if not await mrt.has_session(name):
-                await mrt.new_session(name, t.folder, by_admin=True, model=t.model)
+                await mrt.new_session(name, t.folder, by_admin=True, model=base_task_model, **effort_kw)
                 s["reminded"] = 0
-                s["model"] = t.model
+                s["model"] = base_task_model
                 if name not in s["sessions"]:
                     s["sessions"] = [name]
                 self._save()
-            elif s.get("model", "") != t.model and (t.model or "model" in s):
+            elif s.get("model", "") != base_task_model and (base_task_model or "model" in s):
                 # the task's model changed since the session started (no record = started on the default)
-                run["model_note"] = await mrt.switch_model(name, t.folder, t.model)
-                s["model"] = t.model
+                run["model_note"] = await mrt.switch_model(name, t.folder, base_task_model)
+                s["model"] = base_task_model
                 self._save()
                 log.info("task %s: %s", t.name, run["model_note"])
         run["session"] = name
-        reply = await mrt.ask(name, t.prompt, "", header=self._header(t, run), timeout=timeout)
+        ask_kw = dict(effort_kw)
+        if eff_model and eff_model != base_model and t.target == "task_session":
+            ask_kw["model"] = eff_model
+        reply = await mrt.ask(name, t.prompt, "", header=self._header(t, run), timeout=timeout, **ask_kw)
         if t.target == "task_session" and t.context_limit_k:
             run["reply"] = (reply or "")[:REPLY_MAX]
             try:
@@ -332,15 +449,25 @@ class Scheduler:
         return reply
 
     async def _prune(self, t: ScheduledTask, mrt) -> None:
-        """new_session: close the sessions of older runs, keeping the last keep_sessions."""
-        s = self.st(t.id)
-        while len(s["sessions"]) > t.keep_sessions:
-            old = s["sessions"].pop(0)
-            try:
-                await mrt.kill_session(old)
-            except AgentError as ex:
-                log.warning("task %s: could not close %s: %s", t.name, old, ex)
-        self._save()
+        """new_session: close the sessions of older finished runs, keeping the last keep_sessions."""
+        async with self._prune_locks.setdefault(t.id, asyncio.Lock()):
+            s = self.st(t.id)
+            busy = self.active_sessions(t.id) | self._claimed_sessions
+            excess = len(s["sessions"]) - t.keep_sessions
+            if excess <= 0:
+                return
+            to_kill = [name for name in s["sessions"] if name not in busy][:excess]
+            if not to_kill:
+                return
+            for old in to_kill:
+                if old in s["sessions"]:
+                    s["sessions"].remove(old)
+            self._save()
+            for old in to_kill:
+                try:
+                    await mrt.kill_session(old)
+                except AgentError as ex:
+                    log.warning("task %s: could not close %s: %s", t.name, old, ex)
 
     async def _context_check(self, t: ScheduledTask, mrt, session: str, run: dict) -> None:
         """After a run: above the advised context size, a gentle reminder; the agent decides."""
@@ -388,21 +515,32 @@ class Scheduler:
         self._save()
 
     def stop(self) -> None:
+        seen = set()
+        for runs in list(self.active_runs.values()):
+            for task in list(runs):
+                seen.add(task)
+                task.cancel()
         for task in list(self.running.values()):
-            task.cancel()
+            if task not in seen:
+                task.cancel()
 
     def stop_run(self, tid: str) -> bool:
-        task = self.running.get(tid)
-        if not task:
+        tasks = list(self.active_runs.get(tid, ()))
+        top = self.running.get(tid)
+        if top and top not in tasks:
+            tasks.append(top)
+        if not tasks:
             return False
-        task.cancel()
+        for task in tasks:
+            task.cancel()
         return True
 
     # -- UI -----------------------------------------------------------------------------------------------
     def info(self, t: ScheduledTask) -> dict:
         s = self.st(t.id)
+        rc = self.running_count(t.id)
         return {"next": s["next"], "next_local": _local(s["next"], t) if s["next"] else "",
-                "running": t.id in self.running, "schedule_text": describe(t),
+                "running": rc > 0, "running_count": rc, "schedule_text": describe(t),
                 "where": self.where(t), "sessions": list(s["sessions"]), "runs": list(reversed(s["runs"][-10:]))}
 
 

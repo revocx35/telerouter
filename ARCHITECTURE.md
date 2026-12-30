@@ -788,19 +788,22 @@ Token history and subscription limits of Claude Code, Codex and Antigravity, off
   `POST /api/usage/limits`, `PUT /api/usage/enabled`, `PUT /api/usage/options`, `PUT /api/usage/prices`,
   `GET|PUT /api/usage/no-waste`.
 
-**No waste tasks** (`nowaste.py`, 0.44; per-day reserves 0.55). `config.usage.no_waste` has a rule per provider (`enabled`,
+**No waste tasks** (`nowaste.py`, 0.44; per-day reserves 0.55; panic mode, session reserve & sleep burn 0.56). `config.usage.no_waste` has a rule per provider (`enabled`,
 `keep` % weekly end goal, optional `day_keep` mapping weekday `0..6` to a daily floor in `keep..100`, `day`, `time`,
-`every_minutes`, `count`, `concurrent`) and an explicit `timezone` preserved across saves. The tasks are `ScheduledTask`s
+`every_minutes`, `count`, `concurrent`, optional queue default `model`, `panic` / `panic_max`, `session_keep`, and
+`session_burn` / `session_burn_start` / `session_burn_end`) and an explicit `timezone` preserved across saves. The tasks are `ScheduledTask`s
 with `schedule: "nowaste"` (no clock: `cron.next_run` gives None; sessions only, on a Claude Code, Codex or Antigravity machine) and `repeat` always | continuous | week | once; the
-scheduler runs them with `trigger: "nowaste"`. `NoWaste.tick()` (30 s) groups them per subscription (provider + account
-email, so two machines on one account share a week) and starts up to `count` per round, with
-at most `concurrent` running, when all of this holds:
+scheduler runs them with `trigger: "nowaste"`. `NoWaste.tick()` (30 s) refreshes uncached limits first so two machines
+on one account merge into one subscription before anything starts, then starts up to `count` per round (or up to
+`panic_max` parallel sessions in panic mode) when all of this holds:
 
-* now is between `period_start` (the last start day and time *before* the reported weekly reset) and that reset;
-* `every_minutes` have passed since the last no waste start that was not a continuous task (taken from the run history, so a restart keeps the pace);
-* limits read in the last 60 s (checked against a refreshed clock after `read_limits()` returns) say more than `effective_keep` (`max(keep, day_keep[weekday])`, compared with `remaining_pct()` to avoid float noise) is left, and at least 10% of the session window. No answer, no start.
+* now is between `period_start` (the last start day and time *before* the reported weekly reset) and that reset, **or** today has an explicit `day_keep` entry (staying active through that weekday even if a global reset or reset credit occurs);
+* `every_minutes` have passed since the last non-continuous no waste start (skipped when panicking);
+* limits read in the last 60 s (checked against a refreshed clock after `read_limits()` returns) say more than `effective_keep` (`max(keep, day_keep[weekday])`, compared with `remaining_pct()` to avoid float noise) is left, and more than `effective_session_keep` (`0%` inside the sleep burn window, else `session_keep`%) of the 5-hour session window. No answer, no start.
 
-When `left <= effective_keep` and eligible tasks remain, `next_resume()` looks ahead to local midnights before `resets` for the next weekday with a lower reserve (`state: "day_reached"`, backoff capped at that midnight); otherwise `state` is `"reached"` (backoff capped at `resets` so a new week starts promptly). Manual limit refreshes (`POST /api/usage/limits`) clear `again` so a reset credit takes effect on the next tick. Ordinary running tasks finish on their own when a daily or weekly reserve is reached; tasks with a per-run or weekly budget (`budget.py`) check `effective_keep` mid-run and stop with `"No waste reserve reached"`.
+When `left <= effective_keep` and eligible tasks remain, `next_resume()` looks ahead to active days before `resets` for the next lower reserve (`state: "day_reached"`, backoff capped at that start); otherwise `state` is `"reached"` (backoff capped at `resets` so a new week starts promptly). When `session_left <= effective_session_keep`, `state` is `"session"` with backoff capped at `session_resets` or the next sleep-burn start. Manual limit refreshes (`POST /api/usage/limits`) clear `again` so a reset credit takes effect on the next tick.
+
+**Panic mode & parallel persistent sessions** (0.56). When `panic` is on and normal pace across currently runnable tasks cannot spend the active daily or weekly surplus before its deadline (`panic_plan`), No Waste drops the interval wait, predicts parallel sessions needed from measured average per-run usage (`nw_usage` / `budgets` history) and duration, caps launches by today's remaining daily allowance and `panic_max`, avoids bursting within half an average run duration of a weekly reset, raises effort strictly to `medium` or `high` (never higher; Antigravity `-xhigh`/`-low` suffixes are rewritten per run, and native kept sessions apply effort per turn without persisting it; legacy tmux sessions keep their startup effort), and can run multiple concurrent `new_session` copies of persistent (`always`/`continuous`) tasks without per-run budgets (`Scheduler.active_runs`, `_live_sessions`, serialized `_prune_locks`, 25-char slugs so suffixed names stay <= 40 chars). `once`, `week`, and `task_session` tasks never duplicate. Correlated parallel failures within 60 s count as one backoff wave, manual stops (`status="stopped"`) do not trigger backoff, and rapid (< 60 s) no-op runs still respect `GAP_S`. Ordinary running tasks finish on their own when a daily, weekly, or session reserve is reached; tasks with a per-run or weekly budget (`budget.py`) check `effective_keep` and `effective_session_keep` mid-run and stop with `"No waste reserve reached"` / `"Session reserve reached"`. Legacy already-enabled rules saved before 0.56 deserialize with `panic=False`.
 
 Since 0.52 the admin saves the ordered task IDs with `PUT /api/usage/no-waste/{provider}/order`.
 The first eligible task in config order goes first. Persistent tasks rotate to the back within their account on start.
@@ -809,7 +812,7 @@ Both read the same raw probe, each requiring its own weekly and session windows 
  `week` skips tasks that ran since the week began; `once` turns the task off as it
 starts. `continuous` (0.49) skips the interval and `count`: such a task starts whenever a place is free, at least 5 min after
 its last start; failed runs in a row wait 10, 20, 40 ... up to 120 min, so a broken task cannot spin. It shares the same queue as interval tasks. Its header tells the agent to do one
-round. A task never runs twice at once (`Scheduler.running` is keyed by task). Rules saved before 0.49 get
+round. Non-panic runs never start the same task twice at once; panic mode may launch parallel `new_session` copies of persistent tasks up to `panic_max`. Rules saved before 0.49 get
 `concurrent = count`. Rules and tasks are looked up again after a limit read, which can take 90 s.
 Running tasks count against `concurrent` and are never stopped by the rule. While a rule is on and has tasks, limits
 are read about hourly (every 10 min when a round could not start) even when nobody has the page open.

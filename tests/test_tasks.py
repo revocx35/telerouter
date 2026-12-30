@@ -135,10 +135,12 @@ class _Machine:
     async def has_session(self, name):
         return name in self.sessions
 
-    async def new_session(self, name, workdir="~", by_admin=False, model=""):
+    async def new_session(self, name, workdir="~", by_admin=False, model="", effort=""):
         assert by_admin
         self.sessions.append(name)
         self.models[name] = model
+        self.efforts = getattr(self, "efforts", {})
+        self.efforts[name] = effort
         return {"name": name}
 
     async def switch_model(self, session, workdir, model):
@@ -151,8 +153,10 @@ class _Machine:
         self.sessions.remove(name)
         self.exited.discard(name)
 
-    async def ask(self, session, text, label, on_wait=None, header="", timeout=None):
+    async def ask(self, session, text, label, on_wait=None, header="", timeout=None, effort=""):
         self.asked.append((session, text, header))
+        self.ask_efforts = getattr(self, "ask_efforts", [])
+        self.ask_efforts.append((session, effort))
         return self.answer if "context reminder" in header else "Done: the report is in report.md."
 
     async def context_tokens(self, session):
